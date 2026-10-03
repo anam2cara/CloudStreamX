@@ -2533,8 +2533,32 @@ fun Episode.addDate(date: String?, format: String = "yyyy-MM-dd") {
         // First try standard ISO 8601 (e.g. "2026-01-01T12:30:00.000Z", "2026-05-17T14:35+02:00")
         runCatching { Instant.parse(date).toEpochMilliseconds() }
             .getOrElse {
-                val fmt = DateTimeComponents.Format { byUnicodePattern(format) }
-                val components = DateTimeComponents.parse(date, fmt)
+                // Try the caller-provided format first, then fall back to common patterns
+                // seen from plugins that emit e.g. "yyyy-MM-dd HH:mm:ss" without overriding
+                // the (date-only) default format.
+                val candidateFormats = listOf(
+                    format,
+                    "yyyy-MM-dd HH:mm:ss",
+                    "yyyy-MM-dd'T'HH:mm:ss",
+                    "yyyy-MM-dd",
+                    "yyyy-MM-dd' 'HH:mm:ss"
+                ).distinct()
+
+                var components: DateTimeComponents? = null
+                var lastError: Throwable? = null
+                for (candidate in candidateFormats) {
+                    val fmt = DateTimeComponents.Format { byUnicodePattern(candidate) }
+                    val result = runCatching { DateTimeComponents.parse(date, fmt) }
+                    if (result.isSuccess) {
+                        components = result.getOrNull()
+                        break
+                    } else {
+                        lastError = result.exceptionOrNull()
+                    }
+                }
+                val parsedComponents = components
+                    ?: throw (lastError ?: IllegalStateException("Unable to parse date: $date"))
+
                 /**
                  * Try multiple conversions in order of precision for non-ISO-8601 formats,
                  * since the date string may or may not include time and/or timezone offset:
@@ -2542,9 +2566,9 @@ fun Episode.addDate(date: String?, format: String = "yyyy-MM-dd") {
                  * 2. If it has time but no offset (e.g. "2026-05-17 14:35"), fall back to device timezone
                  * 3. If it's date-only (e.g. "2026-05-17"), use start of day in device timezone
                  */
-                runCatching { components.toInstantUsingOffset().toEpochMilliseconds() }
-                    .recoverCatching { components.toLocalDateTime().toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds() }
-                    .getOrElse { components.toLocalDate().atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds() }
+                runCatching { parsedComponents.toInstantUsingOffset().toEpochMilliseconds() }
+                    .recoverCatching { parsedComponents.toLocalDateTime().toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds() }
+                    .getOrElse { parsedComponents.toLocalDate().atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds() }
             }
     }.onFailure { logError(it) }.getOrNull()
 }
