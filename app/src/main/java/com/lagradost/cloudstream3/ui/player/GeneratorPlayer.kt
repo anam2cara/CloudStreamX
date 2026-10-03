@@ -92,10 +92,6 @@ import com.lagradost.cloudstream3.ui.result.ResultViewModel2
 import com.lagradost.cloudstream3.ui.result.SyncViewModel
 import com.lagradost.cloudstream3.ui.result.setLinearListLayout
 import com.lagradost.cloudstream3.ui.setRecycledViewPool
-import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
-import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
-import com.lagradost.cloudstream3.ui.settings.Globals.TV
-import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.ui.subtitles.SUBTITLE_AUTO_SELECT_KEY
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment.Companion.getAutoSelectLanguageTagIETF
@@ -2001,13 +1997,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
-    /**
-     * This is used instead of layout-television to follow the
-     * settings and some TV devices are not classified as TV
-     * for some reason.
-     */
-    override fun pickLayout(): Int =
-        if (isLayout(TV or EMULATOR)) R.layout.fragment_player_tv else R.layout.fragment_player
+    // This private build targets phone layout only.
+    override fun pickLayout(): Int = R.layout.fragment_player
 
     var skipAnimator: ValueAnimator? = null
     var skipIndex = 0
