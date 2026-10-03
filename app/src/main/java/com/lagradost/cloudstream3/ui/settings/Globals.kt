@@ -1,10 +1,8 @@
 package com.lagradost.cloudstream3.ui.settings
 
-import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
-import android.os.Build
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.R
 
@@ -22,6 +20,7 @@ object Globals {
         return settingsManager.getInt(this.getString(R.string.app_layout_key), -1)
     }
 
+    /*
     private fun Context.isAutoTv(): Boolean {
         val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager?
         // AFT = Fire TV
@@ -30,19 +29,16 @@ object Globals {
             "AFT"
         ) || model.contains("firestick") || model.contains("fire tv") || model.contains("chromecast")
     }
+    */
 
     private fun Context.layoutIntCorrected(): Int {
-        return when(getLayoutInt()) {
-            -1 -> if (isAutoTv()) TV else PHONE
-            0 -> PHONE
-            1 -> TV
-            2 -> EMULATOR
-            else -> PHONE
-        }
+        // This private build targets one Android phone only. Ignore any stale
+        // TV/emulator preference from older installations.
+        return PHONE
     }
 
     fun Context.updateTv() {
-        layoutId = layoutIntCorrected()
+        layoutId = PHONE
     }
 
     /** Returns true if the current orientation is landscape. */
