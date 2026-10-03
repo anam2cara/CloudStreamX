@@ -612,7 +612,8 @@ class CS3IPlayer : IPlayer {
             stop()
             release()
         }
-        //simpleCache?.release()
+        // The shared SimpleCache is intentionally retained between player sessions; its
+        // LeastRecentlyUsedCacheEvictor enforces the fixed on-disk limit.
 
         exoPlayer = null
         event(PlayerAttachedEvent(null))
@@ -656,6 +657,8 @@ class CS3IPlayer : IPlayer {
 
     companion object {
         private const val CRONET_TIMEOUT_MS = 15_000
+        private const val EXOPLAYER_DISK_CACHE_BYTES = 256L * 1024L * 1024L
+        private const val CRONET_DISK_CACHE_BYTES = 32L * 1024L * 1024L
 
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
@@ -664,6 +667,9 @@ class CS3IPlayer : IPlayer {
          * 3. Disk usage, as we simply use the same folder
          * */
         private var cronetEngine: CronetEngine? = null
+        private val cronetExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "CloudStream-Cronet").apply { isDaemon = true }
+        }
 
         /**
          * How many active sessions we have.
@@ -769,7 +775,7 @@ class CS3IPlayer : IPlayer {
                     .enableQuic(true)
                     .setStoragePath(cacheDirectory.absolutePath)
                     .setLibraryLoader(null)
-                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
+                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, CRONET_DISK_CACHE_BYTES)
                     .build().also { buildEngine ->
                         Log.d(
                             TAG,
@@ -799,7 +805,7 @@ class CS3IPlayer : IPlayer {
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetExecutor)
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
@@ -841,7 +847,10 @@ class CS3IPlayer : IPlayer {
                     File(
                         context.cacheDir, "exoplayer"
                     ).also { deleteFileOnExit(it) }, // Ensures always fresh file
-                    LeastRecentlyUsedCacheEvictor(cacheSize),
+                    LeastRecentlyUsedCacheEvictor(
+                        if (cacheSize > 0L) minOf(cacheSize, EXOPLAYER_DISK_CACHE_BYTES)
+                        else EXOPLAYER_DISK_CACHE_BYTES
+                    ),
                     databaseProvider
                 )
             } catch (e: Exception) {
@@ -1223,11 +1232,9 @@ class CS3IPlayer : IPlayer {
                 .setLoadControl(
                     DefaultLoadControl.Builder()
                         .setTargetBufferBytes(
-                            if (cacheSize <= 0) {
-                                DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
-                            } else {
-                                if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
-                            }
+                            // Keep playback buffering independent from the disk-cache limit.
+                            // A large cache must never silently turn into a large RAM buffer.
+                            DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
                         )
                         .setBackBuffer(
                             30000,
