@@ -1111,8 +1111,7 @@ class CS3IPlayer : IPlayer {
                         2 -> true to false // Legacy SW+HW setting: migrate to hardware-first
                         1 -> false to false // HW, aka off
                         // -1 = automatic
-                        // We do not want tv to have software decoding, because of crashes
-                        else -> true to false
+                                                else -> true to false
                     }
 
                     val factory = if (isSoftwareDecodingEnabled) {
