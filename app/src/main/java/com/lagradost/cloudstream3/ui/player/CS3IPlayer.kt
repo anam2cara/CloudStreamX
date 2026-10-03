@@ -1108,7 +1108,7 @@ class CS3IPlayer : IPlayer {
                     )
                     val (isSoftwareDecodingEnabled, isSoftwareDecodingPreferred) = when (current) {
                         0 -> true to false // HW+SW, aka on but prefer hw
-                        2 -> true to true // SW+HW, aka on but prefer sw
+                        2 -> true to false // Legacy SW+HW setting: migrate to hardware-first
                         1 -> false to false // HW, aka off
                         // -1 = automatic
                         // We do not want tv to have software decoding, because of crashes
