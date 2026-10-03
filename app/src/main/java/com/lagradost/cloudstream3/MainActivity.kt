@@ -1991,7 +1991,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             // this ensures that no unnecessary space is taken
             loadCache()
             File(filesDir, "exoplayer").deleteRecursively() // old cache
-            deleteFileOnExit(File(cacheDir, "exoplayer"))   // current cache
+            // SimpleCache dipertahankan agar cache streaming tetap persisten
         } catch (e: Exception) {
             logError(e)
         }
@@ -2074,3 +2074,4 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
     }
 }
+

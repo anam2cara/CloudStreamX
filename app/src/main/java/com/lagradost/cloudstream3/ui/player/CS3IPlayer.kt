@@ -69,6 +69,7 @@ import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.TrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.ui.SubtitleView
 import androidx.preference.PreferenceManager
@@ -1269,6 +1270,7 @@ class CS3IPlayer : IPlayer {
 
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
             DefaultMediaSourceFactory(dataSourceFactory, extractorFactor)
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
         } else {
             DefaultMediaSourceFactory(context, extractorFactor)
         }
