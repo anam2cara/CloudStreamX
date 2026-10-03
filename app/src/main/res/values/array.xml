@@ -215,32 +215,26 @@
         <item>@string/show_episode_text_key</item>
     </array>
 
+    <!-- Private build: Galaxy A36 phone only. -->
     <array name="app_layout">
-        <item>@string/automatic</item>
         <item>@string/phone_layout</item>
-        <item>@string/tv_layout</item>
-        <item>@string/emulator_layout</item>
     </array>
 
     <array name="app_layout_values">
-        <item>-1</item>
         <item>0</item>
-        <item>1</item>
-        <item>2</item>
     </array>
 
+    <!-- Hardware-first playback. Software decoding remains an internal fallback. -->
     <array name="software_decoding_switch">
         <item>@string/automatic</item>
         <item>HW+SW</item>
-        <item>SW+HW</item>
         <item>HW</item>
     </array>
 
     <array name="software_decoding_switch_values">
-        <item>-1</item> <!-- Auto-->
-        <item>0</item>  <!-- HW+SW, aka on but prefer hw -->
-        <item>2</item>  <!-- SW+HW, aka on but prefer sw -->
-        <item>1</item>  <!-- HW, aka off -->
+        <item>-1</item> <!-- Automatic: hardware first, software fallback -->
+        <item>0</item>  <!-- Hardware preferred, software available -->
+        <item>1</item>  <!-- Hardware only -->
     </array>
 
     <array name="confirm_exit">
