@@ -8,7 +8,7 @@
     android:background="@android:color/black"
     android:orientation="horizontal"
     app:backgroundTint="@android:color/black"
-    app:surface_type="texture_view">
+    app:surface_type="surface_view">
     <!--
           app:fastforward_increment="10000"
             app:rewind_increment="10000"-->
