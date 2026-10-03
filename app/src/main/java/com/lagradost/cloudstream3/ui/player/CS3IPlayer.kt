@@ -657,8 +657,8 @@ class CS3IPlayer : IPlayer {
 
     companion object {
         private const val CRONET_TIMEOUT_MS = 15_000
-        private const val EXOPLAYER_DISK_CACHE_BYTES = 256L * 1024L * 1024L
-        private const val CRONET_DISK_CACHE_BYTES = 32L * 1024L * 1024L
+        private const val EXOPLAYER_DISK_CACHE_BYTES = 128L * 1024L * 1024L
+        private const val CRONET_DISK_CACHE_BYTES = 16L * 1024L * 1024L
 
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
