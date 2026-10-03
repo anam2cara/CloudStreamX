@@ -131,8 +131,6 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
             true
         }
 
-        getPref(R.string.hide_player_control_names_key)?.hideOn(TV)
-
         getPref(R.string.quality_pref_key)?.setOnPreferenceClickListener {
             val prefValues = Qualities.entries.map { it.value }.reversed().toMutableList()
             prefValues.remove(Qualities.Unknown.value)
