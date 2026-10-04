@@ -125,8 +125,7 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
             }
         }
 
-    override fun pickLayout(): Int? =
-        if (isLayout(TV or EMULATOR)) R.layout.fragment_search_tv else R.layout.fragment_search
+    override fun pickLayout(): Int? = R.layout.fragment_search
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -221,7 +220,7 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
         fixSystemBarsPadding(
             view,
             padBottom = isLandscape(),
-            padLeft = isLayout(TV or EMULATOR)
+            padLeft = false
         )
 
         // Fix grid
@@ -411,10 +410,7 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
 
         selectedSearchTypes = DataStoreHelper.searchPreferenceTags.toMutableList()
 
-        if (!isLayout(PHONE)) {
-            binding.searchFilter.isFocusable = true
-            binding.searchFilter.isFocusableInTouchMode = true
-        }
+        binding.searchFilter.isFocusable = true
 
         // Hide suggestions when search view loses focus (phone only)
         if (isLayout(PHONE)) {
