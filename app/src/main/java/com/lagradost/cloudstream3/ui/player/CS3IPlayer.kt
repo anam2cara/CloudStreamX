@@ -445,19 +445,23 @@ class CS3IPlayer : IPlayer {
                     }
                 }
                 ?.let { override ->
-                    exoPlayer?.trackSelectionParameters = exoPlayer?.trackSelectionParameters
-                        ?.buildUpon()
-                        ?.clearOverridesOfType(TRACK_TYPE_AUDIO)
-                        ?.setOverrideForType(override)
-                        ?.build()
+                    exoPlayer?.trackSelectionParameters?.let { currentParameters ->
+                        exoPlayer?.trackSelectionParameters = currentParameters
+                            .buildUpon()
+                            .clearOverridesOfType(TRACK_TYPE_AUDIO)
+                            .setOverrideForType(override)
+                            .build()
+                    }
                     return
                 }
         }
-        exoPlayer?.trackSelectionParameters = exoPlayer?.trackSelectionParameters
-            ?.buildUpon()
-            ?.clearOverridesOfType(TRACK_TYPE_AUDIO)
-            ?.setPreferredAudioLanguage(trackLanguage?.takeIf { isAllowedAudioLanguage(it) })
-            ?.build()
+        exoPlayer?.trackSelectionParameters?.let { currentParameters ->
+            exoPlayer?.trackSelectionParameters = currentParameters
+                .buildUpon()
+                .clearOverridesOfType(TRACK_TYPE_AUDIO)
+                .setPreferredAudioLanguage(trackLanguage?.takeIf { isAllowedAudioLanguage(it) })
+                .build()
+        }
         enforceAllowedAudioTrack()
     }
 
