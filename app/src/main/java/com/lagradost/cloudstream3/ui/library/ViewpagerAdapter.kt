@@ -8,7 +8,6 @@ import android.view.ViewGroup
 import androidx.core.view.doOnAttach
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.RecyclerView.OnFlingListener
-import com.google.android.material.appbar.AppBarLayout
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.databinding.LibraryViewpagerPageBinding
 import com.lagradost.cloudstream3.syncproviders.SyncAPI
@@ -17,9 +16,6 @@ import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.ViewHolderState
 import com.lagradost.cloudstream3.ui.home.getSafeParcelable
 import com.lagradost.cloudstream3.ui.search.SearchClickCallback
-import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
-import com.lagradost.cloudstream3.ui.settings.Globals.TV
-import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.UIHelper.getSpanCount
 
 class ViewpagerAdapterViewHolderState(val binding: LibraryViewpagerPageBinding) :
@@ -98,16 +94,6 @@ class ViewpagerAdapter(
                 setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
                     val diff = scrollY - oldScrollY
 
-                    //Expand the top Appbar based on scroll direction up/down, simulate phone behavior
-                    if (isLayout(TV or EMULATOR)) {
-                        binding.root.rootView.findViewById<AppBarLayout>(R.id.search_bar)
-                            ?.apply {
-                                if (diff <= 0)
-                                    setExpanded(true)
-                                else
-                                    setExpanded(false)
-                            }
-                    }
                     if (diff == 0) return@setOnScrollChangeListener
 
                     scrollCallback.invoke(diff > 0)
