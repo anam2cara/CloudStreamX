@@ -10,7 +10,7 @@ import org.junit.Test
 class SubtitleMatchEngineTest {
     private fun subtitle(name: String, lang: String = "en", season: Int? = null, episode: Int? = null, year: Int? = null) = SubtitleEntity(
         idPrefix = "test", name = name, lang = lang, data = name, source = "Test",
-        epNumber = episode, seasonNumber = season, year = year
+        epNumber = episode, seasonNumber = season, year = year, type = com.lagradost.cloudstream3.TvType.Movie
     )
 
     @Test
