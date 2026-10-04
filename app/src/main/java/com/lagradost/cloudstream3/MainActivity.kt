@@ -553,8 +553,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 val marginPx = resources.getDimensionPixelSize(R.dimen.nav_rail_view_width)
                 layoutParams =
                     (navHostFragment.layoutParams as ViewGroup.MarginLayoutParams).apply {
-                        marginStart =
-                            if (isNavVisible && isLandscape() && isLayout(TV or EMULATOR)) marginPx else 0
+                        marginStart = 0
                     }
             }
 
@@ -675,7 +674,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     private fun showConfirmExitDialog(settingsManager: SharedPreferences) {
         val confirmBeforeExit = settingsManager.getInt(getString(R.string.confirm_exit_key), -1)
 
-        if (confirmBeforeExit == 1 || (confirmBeforeExit == -1 && isLayout(PHONE))) {
+        if (confirmBeforeExit == 1 || confirmBeforeExit == -1) {
             // finish() causes a bug on some TVs where player
             // may keep playing after closing the app.
             finish()
@@ -1423,17 +1422,10 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                         resultviewPreviewMetaRating.setText(d.ratingText)
 
                         resultviewPreviewDescription.setTextHtml(d.plotText)
-                        if (isLayout(PHONE)) {
-                            resultviewPreviewPoster.loadImage(
-                                d.posterImage ?: d.posterBackgroundImage,
-                                headers = d.posterHeaders
-                            )
-                        } else {
-                            resultviewPreviewPoster.loadImage(
-                                d.posterBackgroundImage ?: d.posterImage,
-                                headers = d.posterHeaders
-                            )
-                        }
+                        resultviewPreviewPoster.loadImage(
+                            d.posterImage ?: d.posterBackgroundImage,
+                            headers = d.posterHeaders
+                        )
 
                         setUserData(syncViewModel.userData.value)
                         setWatchStatus(viewModel.watchStatus.value)
@@ -1501,8 +1493,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                             }
                         }
 
-                        if (isLayout(PHONE)) // dont want this clickable on tv layout
-                            resultviewPreviewDescription.setOnClickListener { view ->
+                        resultviewPreviewDescription.setOnClickListener { view ->
                                 view.context?.let { ctx ->
                                     val builder: AlertDialog.Builder =
                                         AlertDialog.Builder(ctx, R.style.AlertDialogCustom)
@@ -1617,24 +1608,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
 
         binding?.navRailView?.apply {
-            if (isLayout(PHONE)) {
-                itemRippleColor = rippleColor
-                itemActiveIndicatorColor = rippleColor
-            } else {
-                val rippleColor = ColorStateList.valueOf(getResourceColor(R.attr.textColor, 1.0f))
-                val rippleColorTransparent =
-                    ColorStateList.valueOf(getResourceColor(R.attr.textColor, 0.2f))
-                itemSpacing = 12.toPx // expandedItemSpacing does not have an attr
-                itemRippleColor = rippleColorTransparent
-                itemActiveIndicatorColor = rippleColor
-            }
+            itemRippleColor = rippleColor
+            itemActiveIndicatorColor = rippleColor
             setupWithNavController(navController)
-            /*if (isLayout(TV or EMULATOR)) {
-                background?.alpha = 200
-            } else {
-                background?.alpha = 255
-            }*/
-
             setOnItemSelectedListener { item ->
                 onNavDestinationSelected(
                     item,
@@ -1708,29 +1684,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 prevView = view
                 prevId = id
                 // Uncomment for focus expand
-                /*if (!isLayout(TV)) {
-                    view.onFocusChangeListener = null
-                } else {
-                    view.onFocusChangeListener =
-                        View.OnFocusChangeListener { v, hasFocus ->
-                            if (hasFocus) {
-                                focus += id
-                                binding?.navRailView?.labelVisibilityMode =
-                                    NavigationRailView.LABEL_VISIBILITY_LABELED
-                                binding?.navRailView?.expand()
-                            } else {
-                                focus -= id
-                                v.post {
-                                    if (focus.isEmpty()) {
-                                        binding?.navRailView?.labelVisibilityMode =
-                                            NavigationRailView.LABEL_VISIBILITY_UNLABELED
-                                        binding?.navRailView?.collapse()
-                                    }
-                                }
                             }
-                        }
-                }*/
-            }
         }
 
         // Navigation button long click functionality to scroll to top
@@ -1940,14 +1894,6 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             logError(e)
         }
 
-//        Used to check current focus for TV
-//        main {
-//            while (true) {
-//                delay(5000)
-//                println("Current focus: $currentFocus")
-//                showToast(this, currentFocus.toString(), Toast.LENGTH_LONG)
-//            }
-//        }
 
         attachBackPressedCallback("MainActivityDefault") {
             setNavigationBarColorCompat(R.attr.primaryGrayBackground)
