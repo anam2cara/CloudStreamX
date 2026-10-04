@@ -123,6 +123,7 @@ import kotlin.uuid.toJavaUuid
 
 const val TAG = "CS3ExoPlayer"
 const val PREFERRED_AUDIO_LANGUAGE_KEY = "preferred_audio_language"
+const val PREFERRED_PLAYBACK_SPEED_KEY = "preferred_playback_speed"
 
 /** toleranceBeforeUs – The maximum time that the actual position seeked to may precede the
  * requested seek position, in microseconds. Must be non-negative. */
@@ -160,7 +161,7 @@ class CS3IPlayer : IPlayer {
         } ?: false
 
     private var ignoreSSL: Boolean = true
-    private var playBackSpeed: Float = 1.0f
+    private var playBackSpeed: Float = getPreferredPlaybackSpeed()
 
     private var lastMuteVolume: Float = 1.0f
 
@@ -654,12 +655,20 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPlaybackSpeed(speed: Float) {
-        exoPlayer?.setPlaybackSpeed(speed)
-        playBackSpeed = speed
+        val normalized = speed.coerceIn(0.25f, 4.0f)
+        exoPlayer?.setPlaybackSpeed(normalized)
+        playBackSpeed = normalized
+        setKey("$currentAccount/$PREFERRED_PLAYBACK_SPEED_KEY", normalized)
     }
 
     companion object {
         private const val CRONET_TIMEOUT_MS = 15_000
+
+        private fun getPreferredPlaybackSpeed(): Float {
+            return getKey("$currentAccount/$PREFERRED_PLAYBACK_SPEED_KEY", 1.0f)
+                ?.coerceIn(0.25f, 4.0f)
+                ?: 1.0f
+        }
 
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
@@ -1257,14 +1266,18 @@ class CS3IPlayer : IPlayer {
         val dataSourceFactory = if (onlineSource == null) {
             null
         } else {
-            if (simpleCache == null)
-                simpleCache = getCache(context, simpleCacheSize)
-
-            val cacheFactory = CacheDataSource.Factory().apply {
-                simpleCache?.let { setCache(it) }
-                setUpstreamDataSourceFactory(onlineSource)
+            if (simpleCacheSize <= 0L) {
+                // Cache is disabled by default. Avoid creating SimpleCache/SQLite state when no cache budget is configured.
+                onlineSource
+            } else {
+                if (simpleCache == null)
+                    simpleCache = getCache(context, simpleCacheSize)
+                simpleCache?.let {
+                    CacheDataSource.Factory()
+                        .setCache(it)
+                        .setUpstreamDataSourceFactory(onlineSource)
+                } ?: onlineSource
             }
-            cacheFactory
         }
 
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
