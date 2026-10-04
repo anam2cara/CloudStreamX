@@ -12,7 +12,6 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.util.AttributeSet
 import android.util.Log
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
@@ -78,7 +77,6 @@ import com.lagradost.cloudstream3.CommonActivity.updateLocale
 import com.lagradost.cloudstream3.CommonActivity.updateTheme
 import com.lagradost.cloudstream3.actions.temp.fcast.FcastManager
 import com.lagradost.cloudstream3.databinding.ActivityMainBinding
-import com.lagradost.cloudstream3.databinding.ActivityMainTvBinding
 import com.lagradost.cloudstream3.databinding.BottomResultviewPreviewBinding
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.logError
@@ -116,11 +114,8 @@ import com.lagradost.cloudstream3.ui.result.START_ACTION_RESUME_LATEST
 import com.lagradost.cloudstream3.ui.result.SyncViewModel
 import com.lagradost.cloudstream3.ui.search.SearchFragment
 import com.lagradost.cloudstream3.ui.search.SearchResultBuilder
-import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
-import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLandscape
-import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.ui.settings.Globals.updateTv
 import com.lagradost.cloudstream3.ui.settings.SettingsGeneral
 import com.lagradost.cloudstream3.ui.setup.HAS_DONE_SETUP_KEY
@@ -192,7 +187,6 @@ import java.nio.charset.Charset
 import kotlin.math.abs
 import kotlin.math.absoluteValue
 import kotlin.reflect.full.createInstance
-import kotlin.system.exitProcess
 
 class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCallback {
     companion object {
@@ -495,7 +489,6 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         binding?.castMiniControllerHolder?.isVisible =
             !listOf(
                 R.id.navigation_results_phone,
-                R.id.navigation_results_tv,
                 R.id.navigation_player
             ).contains(destination.id)
 
@@ -686,7 +679,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         if (confirmBeforeExit == 1 || (confirmBeforeExit == -1 && isLayout(PHONE))) {
             // finish() causes a bug on some TVs where player
             // may keep playing after closing the app.
-            if (isLayout(TV)) exitProcess(0) else finish()
+            finish()
             return
         }
 
@@ -704,7 +697,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 }
                 // finish() causes a bug on some TVs where player
                 // may keep playing after closing the app.
-                if (isLayout(TV)) exitProcess(0) else finish()
+                finish()
             }
 
         builder.show().setDefaultFocus()
@@ -769,23 +762,6 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             R.id.navigation_downloads -> R.id.download_appbar
             else -> null
         }
-        if (targetView != null && isLayout(TV or EMULATOR)) {
-            val fromView = binding?.navRailView
-            if (fromView != null) {
-                fromView.nextFocusRightId = targetView
-
-                for (focusView in arrayOf(
-                    R.id.navigation_downloads,
-                    R.id.navigation_home,
-                    R.id.navigation_search,
-                    R.id.navigation_library,
-                    R.id.navigation_settings,
-                )) {
-                    fromView.findViewById<View?>(focusView)?.nextFocusRightId = targetView
-                }
-            }
-        }
-
         val builder = NavOptions.Builder().setLaunchSingleTop(true).setRestoreState(true)
             .setEnterAnim(R.anim.enter_anim)
             .setExitAnim(R.anim.exit_anim)
@@ -870,22 +846,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     private fun showPreviewPopupDialog(): BottomResultviewPreviewBinding {
         val ret = (bottomPreviewBinding ?: run {
 
-            val builder: Dialog
-            val layout: Int
-
-            if (isLayout(PHONE)) {
-                builder =
-                    BottomSheetDialog(this)
-                layout = R.layout.bottom_resultview_preview
-            } else {
-                builder =
-                    Dialog(this, R.style.DialogHalfFullscreen)
-                layout = R.layout.bottom_resultview_preview_tv
-                // No way to do this in styles :(
-                builder.window?.setGravity(Gravity.CENTER_VERTICAL or Gravity.END)
-            }
-
-            val root = layoutInflater.inflate(layout, null, false)
+            val builder = BottomSheetDialog(this)
+            val root = layoutInflater.inflate(R.layout.bottom_resultview_preview, null, false)
             val binding = BottomResultviewPreviewBinding.bind(root)
 
             bottomPreviewBinding = binding
@@ -1230,54 +1192,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             }
         }
 
-        // just in case, MAIN SHOULD *NEVER* BOOT LOOP CRASH
+        // Phone-only: always inflate the mobile activity layout.
         binding = try {
-            if (isLayout(TV or EMULATOR)) {
-                val newLocalBinding = ActivityMainTvBinding.inflate(layoutInflater, null, false)
-                setContentView(newLocalBinding.root)
-
-                if (isLayout(TV) && ANIMATED_OUTLINE) {
-                    TvFocus.focusOutline = WeakReference(newLocalBinding.focusOutline)
-                    newLocalBinding.root.viewTreeObserver.addOnScrollChangedListener {
-                        TvFocus.updateFocusView(TvFocus.lastFocus.get(), same = true)
-                    }
-                    newLocalBinding.root.viewTreeObserver.addOnGlobalFocusChangeListener { _, newFocus ->
-                        TvFocus.updateFocusView(newFocus)
-                    }
-                } else {
-                    newLocalBinding.focusOutline.isVisible = false
-                }
-
-                if (isLayout(TV)) {
-                    // Put here any button you don't want focusing it to center the view
-                    val exceptionButtons = listOf(
-                        //R.id.home_preview_play_btt,
-                        R.id.home_preview_info_btt,
-                        R.id.home_preview_hidden_next_focus,
-                        R.id.home_preview_hidden_prev_focus,
-                        R.id.result_play_movie_button,
-                        R.id.result_play_series_button,
-                        R.id.result_resume_series_button,
-                        R.id.result_play_trailer_button,
-                        R.id.result_bookmark_Button,
-                        R.id.result_favorite_Button,
-                        R.id.result_subscribe_Button,
-                        R.id.result_search_Button,
-                        R.id.result_episodes_show_button,
-                    )
-
-                    newLocalBinding.root.viewTreeObserver.addOnGlobalFocusChangeListener { _, newFocus ->
-                        if (exceptionButtons.contains(newFocus?.id)) return@addOnGlobalFocusChangeListener
-                        centerView(newFocus)
-                    }
-                }
-
-                ActivityMainBinding.bind(newLocalBinding.root) // this may crash
-            } else {
-                val newLocalBinding = ActivityMainBinding.inflate(layoutInflater, null, false)
-                setContentView(newLocalBinding.root)
-                newLocalBinding
-            }
+            val newLocalBinding = ActivityMainBinding.inflate(layoutInflater, null, false)
+            setContentView(newLocalBinding.root)
+            newLocalBinding
         } catch (t: Throwable) {
             showToast(txt(R.string.unable_to_inflate, t.message ?: ""), Toast.LENGTH_LONG)
             null
@@ -1303,7 +1222,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         val padding = settingsManager.getInt(getString(R.string.overscan_key), 0).toPx
         binding?.homeRoot?.setPadding(padding, padding, padding, padding)
 
-        changeStatusBarState(isLayout(EMULATOR))
+        changeStatusBarState(false)
 
         /** Biometric stuff for users without accounts **/
         val noAccounts = settingsManager.getBoolean(
