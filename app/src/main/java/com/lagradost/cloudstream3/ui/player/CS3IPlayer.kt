@@ -390,9 +390,8 @@ class CS3IPlayer : IPlayer {
         preferredLanguage: String? = preferredAudioTrackLanguage
     ): Triple<TrackGroup, Int, Format>? {
         val preferredBase = preferredLanguage?.substringBefore('-')?.lowercase()
-        val allowedGroups = groups.filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
-
-        return allowedGroups.asSequence()
+        return groups.filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
+            .asSequence()
             .flatMap { group ->
                 (0 until group.mediaTrackGroup.length).asSequence().map { index ->
                     Triple(group.mediaTrackGroup, index, group.mediaTrackGroup.getFormat(index))
@@ -412,8 +411,7 @@ class CS3IPlayer : IPlayer {
 
     private fun enforceAllowedAudioTrack() {
         val player = exoPlayer ?: return
-        val groups = player.currentTracks.groups
-        val selectedAllowed = groups
+        val selectedAllowed = player.currentTracks.groups
             .filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
             .any { group ->
                 (0 until group.mediaTrackGroup.length).any { index ->
@@ -421,12 +419,9 @@ class CS3IPlayer : IPlayer {
                         isAllowedAudioLanguage(group.mediaTrackGroup.getFormat(index).language)
                 }
             }
-
         if (selectedAllowed) return
-
-        val allowed = getAllowedAudioTrack(groups) ?: return
+        val allowed = getAllowedAudioTrack(player.currentTracks.groups) ?: return
         val (trackGroup, trackIndex, _) = allowed
-
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
             .clearOverridesOfType(TRACK_TYPE_AUDIO)
@@ -435,24 +430,18 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
-        if (trackLanguage != null && !isAllowedAudioLanguage(trackLanguage)) {
-            return
-        }
+        if (trackLanguage != null && !isAllowedAudioLanguage(trackLanguage)) return
         preferredAudioTrackLanguage = trackLanguage
-
         id?.let { trackId ->
+            val normalizedTrackId = trackId.stripTrackId()
             exoPlayer?.currentTracks?.groups
                 ?.filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
                 ?.firstNotNullOfOrNull { group ->
                     (0 until group.mediaTrackGroup.length).firstNotNullOfOrNull { index ->
                         val format = group.mediaTrackGroup.getFormat(index)
-                        if (format.id?.stripTrackId() == trackId &&
+                        if (format.id?.stripTrackId() == normalizedTrackId &&
                             isAllowedAudioLanguage(format.language)
-                        ) {
-                            TrackSelectionOverride(group.mediaTrackGroup, index)
-                        } else {
-                            null
-                        }
+                        ) TrackSelectionOverride(group.mediaTrackGroup, index) else null
                     }
                 }
                 ?.let { override ->
@@ -464,14 +453,11 @@ class CS3IPlayer : IPlayer {
                     return
                 }
         }
-
-        if (trackLanguage == null || isAllowedAudioLanguage(trackLanguage)) {
-            exoPlayer?.trackSelectionParameters = exoPlayer?.trackSelectionParameters
-                ?.buildUpon()
-                ?.clearOverridesOfType(TRACK_TYPE_AUDIO)
-                ?.setPreferredAudioLanguage(trackLanguage)
-                ?.build()
-        }
+        exoPlayer?.trackSelectionParameters = exoPlayer?.trackSelectionParameters
+            ?.buildUpon()
+            ?.clearOverridesOfType(TRACK_TYPE_AUDIO)
+            ?.setPreferredAudioLanguage(trackLanguage?.takeIf { isAllowedAudioLanguage(it) })
+            ?.build()
         enforceAllowedAudioTrack()
     }
 
@@ -534,12 +520,12 @@ class CS3IPlayer : IPlayer {
                 group.getFormats()
                     .filter { (format, _) -> isAllowedAudioLanguage(format.language) }
                     .map { (format, formatIndex) ->
-                        val audioTrack = format.toAudioTrack(formatIndex)
-                        if (group.isTrackSelected(formatIndex)) {
-                            currentAudioTrack = audioTrack
-                        }
-                        audioTrack
+                    val audioTrack = format.toAudioTrack(formatIndex)
+                    if (group.isTrackSelected(formatIndex)) {
+                        currentAudioTrack = audioTrack
                     }
+                    audioTrack
+                }
             }
         val textTracks = allTrackGroups.filter { it.type == TRACK_TYPE_TEXT }
             .getFormats()
@@ -1527,7 +1513,6 @@ class CS3IPlayer : IPlayer {
                 override fun onTracksChanged(tracks: Tracks) {
                     safe {
                         enforceAllowedAudioTrack()
-
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
 
                         playerSelectedSubtitleTracks =
@@ -1764,3 +1749,340 @@ class CS3IPlayer : IPlayer {
                         //   .setPayload(customPayloadData)
                         .setDeleteAfterDelivery(false)
                         .send()
+                }
+            }
+        }
+    }
+
+    private fun loadOfflinePlayer(context: Context, data: ExtractorUri) {
+        Log.i(TAG, "loadOfflinePlayer")
+        try {
+            currentDownloadedFile = data
+
+            val mediaItem = getMediaItem(MimeTypes.VIDEO_MP4, data.uri)
+            val offlineSourceFactory = context.createOfflineSource()
+
+            val (subSources, activeSubtitles) = getSubSources(
+                offlineSourceFactory = offlineSourceFactory,
+                subHelper = subtitleHelper,
+                interceptor = null,
+            )
+
+            subtitleHelper.setActiveSubtitles(activeSubtitles.toSet())
+            loadExo(context, listOf(MediaItemSlice(mediaItem, Long.MIN_VALUE)), subSources)
+        } catch (t: Throwable) {
+            Log.e(TAG, "loadOfflinePlayer error", t)
+            event(ErrorEvent(t))
+        }
+    }
+
+    private fun getSubSources(
+        offlineSourceFactory: DataSource.Factory?,
+        subHelper: PlayerSubtitleHelper,
+        interceptor: Interceptor?,
+    ): Pair<List<SingleSampleMediaSource>, List<SubtitleData>> {
+        val activeSubtitles = ArrayList<SubtitleData>()
+        val subSources = subHelper.getAllSubtitles().mapNotNull { sub ->
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(sub.getFixedUrl().toUri())
+                .setMimeType(sub.mimeType)
+                .setLanguage("_${sub.name}")
+                .setId(sub.getId())
+                .setSelectionFlags(0)
+                .build()
+            when (sub.origin) {
+                SubtitleOrigin.DOWNLOADED_FILE, SubtitleOrigin.EMBEDDED_IN_VIDEO -> {
+                    if (offlineSourceFactory != null) {
+                        activeSubtitles.add(sub)
+                        SingleSampleMediaSource.Factory(offlineSourceFactory)
+                            .createMediaSource(subConfig, TIME_UNSET)
+                    } else {
+                        null
+                    }
+                }
+
+                SubtitleOrigin.URL -> {
+                    val dataSourceFactory = createOnlineSource(sub.headers, interceptor)
+                    activeSubtitles.add(sub)
+                    SingleSampleMediaSource.Factory(dataSourceFactory)
+                        .createMediaSource(subConfig, TIME_UNSET)
+                }
+            }
+        }
+        return Pair(subSources, activeSubtitles)
+    }
+
+    /**
+     * Creates audio media sources from ExtractorLink's audioTracks
+     * @param audioTracks List of audio tracks from ExtractorLink
+     * @return List of MediaSource for audio tracks
+     */
+    private fun getAudioSources(
+        audioTracks: List<AudioFile>,
+        interceptor: Interceptor?,
+    ): List<MediaSource> {
+        return audioTracks.mapNotNull { audio ->
+            try {
+                val mediaItem = getMediaItem(MimeTypes.AUDIO_UNKNOWN, audio.url)
+                val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
+                DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
+                null
+            }
+        }
+    }
+
+    override fun isActive(): Boolean {
+        return exoPlayer != null
+    }
+
+    @MainThread
+    private fun loadTorrent(context: Context, link: ExtractorLink) {
+        ioSafe {
+            // we check exoPlayer a lot here, and that is because we don't want to load exo after
+            // the user has left the player, in the case that the user click back when this is
+            // happening
+            try {
+                if (exoPlayer == null) return@ioSafe
+                val (newLink, status) = Torrent.transformLink(link)
+                val hash = status.hash
+                if (exoPlayer == null) return@ioSafe
+                runOnMainThread {
+                    if (exoPlayer == null) return@runOnMainThread
+                    releasePlayer()
+                    if (hash != null) {
+                        torrentEventLooper(hash)
+                    }
+                    loadOnlinePlayer(context, newLink)
+                }
+            } catch (t: Throwable) {
+                event(ErrorEvent(t))
+            }
+        }
+    }
+
+    @SuppressLint("UnsafeOptInUsageError")
+    @MainThread
+    private fun loadOnlinePlayer(context: Context, link: ExtractorLink, retry: Boolean = false) {
+        Log.i(TAG, "loadOnlinePlayer $link")
+        try {
+            val mime = when (link.type) {
+                ExtractorLinkType.M3U8 -> MimeTypes.APPLICATION_M3U8
+                ExtractorLinkType.DASH -> MimeTypes.APPLICATION_MPD
+                ExtractorLinkType.VIDEO -> MimeTypes.VIDEO_MP4
+                ExtractorLinkType.TORRENT, ExtractorLinkType.MAGNET -> {
+                    // we check settings first, todo cleanup
+                    val default = TvType.entries.toTypedArray()
+                        .sorted()
+                        .filter { it != TvType.NSFW }
+                        .map { it.ordinal }
+
+                    val defaultSet = default.map { it.toString() }.toSet()
+                    val currentPrefMedia = try {
+                        PreferenceManager.getDefaultSharedPreferences(context)
+                            .getStringSet(
+                                context.getString(R.string.prefer_media_type_key),
+                                defaultSet
+                            )
+                            ?.mapNotNull { it.toIntOrNull() ?: return@mapNotNull null }
+                    } catch (_: Throwable) {
+                        null
+                    } ?: default
+
+                    if (!currentPrefMedia.contains(TvType.Torrent.ordinal)) {
+                        val errorMessage = context.getString(R.string.torrent_preferred_media)
+                        event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                        return
+                    }
+
+                    if (Torrent.hasAcceptedTorrentForThisSession == false) {
+                        val errorMessage = context.getString(R.string.torrent_not_accepted)
+                        event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                        return
+                    }
+                    // load the initial UI, we require an exoPlayer to be alive
+                    if (!retry) {
+                        // this causes a *bug* that restarts all torrents from 0
+                        // but I would call this a feature
+                        releasePlayer()
+                        loadExo(context, listOf(), listOf())
+                    }
+                    event(
+                        StatusEvent(
+                            wasPlaying = CSPlayerLoading.IsPlaying,
+                            isPlaying = CSPlayerLoading.IsBuffering
+                        )
+                    )
+
+                    if (Torrent.hasAcceptedTorrentForThisSession == true) {
+                        loadTorrent(context, link)
+                        return
+                    }
+
+                    val builder: AlertDialog.Builder = AlertDialog.Builder(context)
+
+                    val dialogClickListener =
+                        DialogInterface.OnClickListener { _, which ->
+                            when (which) {
+                                DialogInterface.BUTTON_POSITIVE -> {
+                                    Torrent.hasAcceptedTorrentForThisSession = true
+                                    loadTorrent(context, link)
+                                }
+
+                                DialogInterface.BUTTON_NEGATIVE -> {
+                                    Torrent.hasAcceptedTorrentForThisSession = false
+                                    val errorMessage =
+                                        context.getString(R.string.torrent_not_accepted)
+                                    event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                                }
+                            }
+                        }
+
+                    builder.setTitle(R.string.play_torrent_button)
+                        .setMessage(R.string.torrent_info)
+                        // Ensure that the user will not accidentally start a torrent session.
+                        .setCancelable(false).setOnCancelListener {
+                            val errorMessage = context.getString(R.string.torrent_not_accepted)
+                            event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                        }
+                        .setPositiveButton(R.string.ok, dialogClickListener)
+                        .setNegativeButton(R.string.go_back, dialogClickListener)
+                        .show().setDefaultFocus()
+
+                    return
+                }
+            }
+
+            currentLink = link
+
+            if (ignoreSSL) {
+                // Disables ssl check
+                val sslContext: SSLContext = SSLContext.getInstance("TLS")
+                sslContext.init(null, arrayOf(SSLTrustManager()), SecureRandom())
+                sslContext.createSSLEngine()
+                HttpsURLConnection.setDefaultHostnameVerifier { _: String, _: SSLSession ->
+                    true
+                }
+                HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.socketFactory)
+            }
+
+
+            val mediaItems = when (link) {
+                is ExtractorLinkPlayList -> link.playlist.map {
+                    MediaItemSlice(getMediaItem(mime, it.url), it.durationUs)
+                }
+
+                is DrmExtractorLink -> {
+                    listOf(
+                        // Single sliced list with unset length
+                        MediaItemSlice(
+                            getMediaItem(mime, link.url), Long.MIN_VALUE,
+                            drm = DrmMetadata(
+                                kid = link.kid,
+                                key = link.key,
+                                uuid = link.uuid.toJavaUuid(),
+                                kty = link.kty,
+                                licenseUrl = link.licenseUrl,
+                                keyRequestParameters = link.keyRequestParameters,
+                            )
+                        )
+                    )
+                }
+
+                else -> listOf(
+                    // Single sliced list with unset length
+                    MediaItemSlice(getMediaItem(mime, link.url), Long.MIN_VALUE)
+                )
+            }
+
+            // For DASH or HLS single streams (non-playlist), prefer the player's default
+            // live position instead of starting at 0. Use TIME_UNSET to let ExoPlayer pick
+            // the live/default position when no explicit start position was provided.
+            if (playbackPosition == 0L && (link.type == ExtractorLinkType.M3U8 || link.type == ExtractorLinkType.DASH)) {
+                playbackPosition = TIME_UNSET
+            }
+
+            val provider = getApiFromNameNull(link.source)
+            val interceptor: Interceptor? = provider?.getVideoInterceptor(link)
+
+            val onlineSourceFactory =
+                createVideoSource(
+                    link = link,
+                    engine = tryCreateEngine(context, simpleCacheSize),
+                    interceptor = interceptor
+                )
+
+            val offlineSourceFactory = context.createOfflineSource()
+
+            val (subSources, activeSubtitles) = getSubSources(
+                offlineSourceFactory = offlineSourceFactory,
+                subHelper = subtitleHelper,
+                interceptor = interceptor, // Backwards compatibility, needs a new api to work properly
+            )
+
+            // Create audio sources from ExtractorLink's audioTracks
+            val audioSources = getAudioSources(
+                audioTracks = link.audioTracks,
+                interceptor = interceptor, // Backwards compatibility, needs a new api to work properly
+            )
+
+            subtitleHelper.setActiveSubtitles(activeSubtitles.toSet())
+
+            loadExo(
+                context = context,
+                mediaSlices = mediaItems,
+                subSources = subSources,
+                audioSources = audioSources,
+                onlineSource = onlineSourceFactory
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "loadOnlinePlayer error", t)
+            event(ErrorEvent(t))
+        }
+    }
+
+    override fun reloadPlayer(context: Context) {
+        Log.i(TAG, "reloadPlayer")
+
+        releasePlayer(false)
+        currentLink?.let {
+            loadOnlinePlayer(context, it)
+        } ?: currentDownloadedFile?.let {
+            loadOfflinePlayer(context, it)
+        }
+    }
+
+    private val tracksAnalyticsListener = object : AnalyticsListener {
+
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?
+        ) {
+            event(TracksChangedEvent())
+        }
+
+        override fun onAudioInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?
+        ) {
+            event(TracksChangedEvent())
+        }
+
+        override fun onVideoDisabled(
+            eventTime: AnalyticsListener.EventTime,
+            decoderCounters: DecoderCounters
+        ) {
+            event(TracksChangedEvent())
+        }
+
+        override fun onAudioDisabled(
+            eventTime: AnalyticsListener.EventTime,
+            decoderCounters: DecoderCounters
+        ) {
+            event(TracksChangedEvent())
+        }
+    }
+
+}
