@@ -103,6 +103,33 @@ object RepositoryManager {
     private val GH_REGEX =
         Regex("^https://raw.githubusercontent.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/(.*)$")
 
+    /** Canonicalizes repository URLs so equivalent URLs cannot be stored twice. */
+    fun normalizeRepositoryUrl(url: String): String? {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return null
+        val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+        val scheme = parsed.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = parsed.host?.lowercase() ?: return null
+        val path = parsed.path.orEmpty().replace(Regex("/+$"), "")
+        val query = parsed.rawQuery?.let { "?" + it }.orEmpty()
+        val fragment = parsed.rawFragment?.let { "#" + it }.orEmpty()
+        val port = when {
+            parsed.port == -1 -> ""
+            scheme == "https" && parsed.port == 443 -> ""
+            scheme == "http" && parsed.port == 80 -> ""
+            else -> ":" + parsed.port
+        }
+        return scheme + "://" + host + port + path + query + fragment
+    }
+
+    private val DEFAULT_REPOSITORIES = listOf(
+        RepositoryData(
+            "Phisher Repo",
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json"
+        )
+    )
+
 
     /** Returns a SHA-256 string of the file content.
      * Example: "sha256-b70462c264cb7f90fc2860a8e58d7544ce747ff347d1d11fa093623901853573" **/
@@ -238,11 +265,18 @@ object RepositoryManager {
     // Don't want to read before we write in another thread
     private val repoLock = Mutex()
     suspend fun addRepository(repository: RepositoryData) {
+        val normalized = normalizeRepositoryUrl(repository.url) ?: return
+        val fixed = repository.copy(url = normalized)
         repoLock.withLock {
             val currentRepos = getRepositories()
-            // No duplicates
-            setKey(REPOSITORIES_KEY, (currentRepos + repository).distinctBy { it.url })
+                .mapNotNull { item -> normalizeRepositoryUrl(item.url)?.let { item.copy(url = it) } }
+            setKey(REPOSITORIES_KEY, (currentRepos + fixed).distinctBy { it.url })
         }
+    }
+
+    /** Add built-in repositories once without creating duplicates. */
+    suspend fun ensureDefaultRepositories() {
+        DEFAULT_REPOSITORIES.forEach { addRepository(it) }
     }
 
     /**
