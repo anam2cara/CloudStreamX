@@ -71,8 +71,16 @@ object SubtitleMatchEngine {
         query: SubtitleSearch,
         subtitle: SubtitleEntity
     ): Int? {
-        if (hasConflict(query.seasonNumber, subtitle.seasonNumber)) return null
-        if (hasConflict(query.epNumber, subtitle.epNumber)) return null
+        val queryEpisode = extractSeasonEpisode(query.query)
+        val resultEpisode = extractSeasonEpisode(subtitle.name)
+
+        val querySeason = query.seasonNumber ?: queryEpisode?.first
+        val queryEp = query.epNumber ?: queryEpisode?.second
+        val resultSeason = subtitle.seasonNumber ?: resultEpisode?.first
+        val resultEp = subtitle.epNumber ?: resultEpisode?.second
+
+        if (hasConflict(querySeason, resultSeason)) return null
+        if (hasConflict(queryEp, resultEp)) return null
 
         val queryTitle = normalizedTitle(query.query)
         val resultTitle = normalizedTitle(subtitle.name)
@@ -110,12 +118,12 @@ object SubtitleMatchEngine {
             }
         }
 
-        query.seasonNumber?.takeIf { it > 0 }?.let { season ->
-            score += if (subtitle.seasonNumber == season) 26 else 0
+        querySeason?.takeIf { it > 0 }?.let { season ->
+            score += if (resultSeason == season) 26 else 0
         }
 
-        query.epNumber?.takeIf { it > 0 }?.let { episode ->
-            score += if (subtitle.epNumber == episode) 26 else 0
+        queryEp?.takeIf { it > 0 }?.let { episode ->
+            score += if (resultEp == episode) 26 else 0
         }
 
         query.year?.takeIf { it > 0 }?.let { year ->
@@ -139,6 +147,18 @@ object SubtitleMatchEngine {
         }
 
         return score
+    }
+
+    private fun extractSeasonEpisode(input: String?): Pair<Int?, Int?>? {
+        if (input.isNullOrBlank()) return null
+
+        for (regex in seasonEpisodeRegexes) {
+            val match = regex.find(input) ?: continue
+            val season = match.groupValues.getOrNull(1)?.toIntOrNull()
+            val episode = match.groupValues.getOrNull(2)?.toIntOrNull()
+            if (season != null && episode != null) return season to episode
+        }
+        return null
     }
 
     private fun hasConflict(requested: Int?, actual: Int?): Boolean {
