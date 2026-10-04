@@ -1212,6 +1212,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         updateTv()
 
+        // CloudStreamX is phone-first: seed the recommended extension repository once.
+        com.lagradost.cloudstream3.utils.Coroutines.ioSafe {
+            com.lagradost.cloudstream3.plugins.RepositoryManager.ensureDefaultRepositories()
+        }
+
         // backup when we update the app, I don't trust myself to not boot lock users, might want to make this a setting?
         safe {
             val appVer = BuildConfig.VERSION_NAME
