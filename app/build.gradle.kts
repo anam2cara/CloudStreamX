@@ -234,7 +234,6 @@ dependencies {
     implementation(libs.activity.ktx)
     implementation(libs.annotation)
     implementation(libs.appcompat)
-    implementation(libs.tvprovider)
     implementation(libs.fragment.ktx)
     implementation(libs.bundles.lifecycle)
     implementation(libs.bundles.navigation)
