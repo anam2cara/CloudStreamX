@@ -27,11 +27,18 @@ class SetupFragmentLayout : BaseFragment<FragmentSetupLayoutBinding>(
 
             val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
 
-            val prefNames = resources.getStringArray(R.array.app_layout)
-            val prefValues = resources.getIntArray(R.array.app_layout_values)
+            // CloudStreamX is phone-only. Keep legacy layout values readable, but
+            // normalize them to PHONE so old TV/emulator preferences cannot affect runtime.
+            val layoutKey = getString(R.string.app_layout_key)
+            val legacyLayout = settingsManager.getInt(layoutKey, -1)
+            if (legacyLayout != 0) {
+                settingsManager.edit {
+                    putInt(layoutKey, 0)
+                }
+            }
 
-            val currentLayout =
-                settingsManager.getInt(getString(R.string.app_layout_key), -1)
+            val prefNames = arrayOf(getString(R.string.phone_layout))
+            val prefValues = intArrayOf(0)
 
             val arrayAdapter =
                 ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
@@ -40,13 +47,11 @@ class SetupFragmentLayout : BaseFragment<FragmentSetupLayoutBinding>(
             binding.apply {
                 listview1.adapter = arrayAdapter
                 listview1.choiceMode = AbsListView.CHOICE_MODE_SINGLE
-                listview1.setItemChecked(
-                    prefValues.indexOf(currentLayout), true
-                )
+                listview1.setItemChecked(0, true)
 
-                listview1.setOnItemClickListener { _, _, position, _ ->
+                listview1.setOnItemClickListener { _, _, _, _ ->
                     settingsManager.edit {
-                        putInt(getString(R.string.app_layout_key), prefValues[position])
+                        putInt(layoutKey, 0)
                     }
                     activity?.recreate()
                 }
