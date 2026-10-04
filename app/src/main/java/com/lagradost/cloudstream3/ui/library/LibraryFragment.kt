@@ -387,9 +387,7 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                                     loadLibraryItem(syncIdName, item.syncId, item)
                                 }
                             }
-                            libraryRandom.setOnClickListener(randomClickListener)
-                            libraryRandomButtonTv.setOnClickListener(randomClickListener)
-                        }
+                            libraryRandom.setOnClickListener(randomClickListener)}
                         updateRandomVisibility(binding)
 
                         // Only stop loading after 300ms to hide the fade effect the viewpager produces when updating
