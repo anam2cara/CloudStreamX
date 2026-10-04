@@ -13,6 +13,9 @@ object Globals {
     var beneneCount = 0
 
     const val PHONE: Int = 0b001
+    /** Retained only for source compatibility; never selected by the phone-only policy. */
+    const val TV: Int = 0b010
+    const val EMULATOR: Int = 0b100
     private var layoutId = PHONE
 
     fun Context.updateTv() {
