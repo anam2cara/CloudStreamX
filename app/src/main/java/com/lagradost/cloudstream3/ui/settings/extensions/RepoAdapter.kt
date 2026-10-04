@@ -4,13 +4,10 @@ import android.view.LayoutInflater
 import android.view.ViewGroup
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.databinding.RepositoryItemBinding
-import com.lagradost.cloudstream3.databinding.RepositoryItemTvBinding
 import com.lagradost.cloudstream3.plugins.RepositoryManager.PREBUILT_REPOSITORIES
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.NoStateAdapter
 import com.lagradost.cloudstream3.ui.ViewHolderState
-import com.lagradost.cloudstream3.ui.settings.Globals.TV
-import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import com.lagradost.cloudstream3.utils.UIHelper.clipboardHelper
 import com.lagradost.cloudstream3.utils.getImageFromDrawable
@@ -27,11 +24,7 @@ class RepoAdapter(
     })) {
 
     override fun onCreateContent(parent: ViewGroup): ViewHolderState<Any> {
-        val layout = if (isLayout(TV)) RepositoryItemTvBinding.inflate(
-            LayoutInflater.from(parent.context),
-            parent,
-            false
-        ) else RepositoryItemBinding.inflate(
+        val layout = RepositoryItemBinding.inflate(
             LayoutInflater.from(parent.context),
             parent,
             false
@@ -40,10 +33,7 @@ class RepoAdapter(
     }
 
     override fun onClearView(holder: ViewHolderState<Any>) {
-        when (val binding = holder.view) {
-            is RepositoryItemBinding -> clearImage(binding.entryIcon)
-            is RepositoryItemTvBinding -> clearImage(binding.entryIcon)
-        }
+        (holder.view as? RepositoryItemBinding)?.let { clearImage(it.entryIcon) }
     }
 
     override fun onBindContent(holder: ViewHolderState<Any>, item: RepositoryData, position: Int) {
@@ -51,38 +41,6 @@ class RepoAdapter(
         val drawable =
             if (isSetup) R.drawable.netflix_download else R.drawable.ic_baseline_delete_outline_24
         when (val binding = holder.view) {
-            is RepositoryItemTvBinding -> {
-                binding.apply {
-                    // Only shows icon if on setup or if it isn't a prebuilt repo.
-                    // No delete buttons on prebuilt repos.
-                    if (!isPrebuilt || isSetup) {
-                        actionButton.setImageResource(drawable)
-                    }
-
-                    actionButton.setOnClickListener {
-                        imageClickCallback(item)
-                    }
-
-                    repositoryItemRoot.setOnClickListener {
-                        clickCallback(item)
-                    }
-                    mainText.text = item.name
-                    subText.text = item.url
-                    if (!item.iconUrl.isNullOrEmpty()) {
-                        entryIcon.loadImage(item.iconUrl) {
-                            error(
-                                getImageFromDrawable(
-                                    binding.root.context,
-                                    R.drawable.ic_github_logo
-                                )
-                            )
-                        }
-                    } else {
-                        entryIcon.loadImage(R.drawable.ic_github_logo)
-                    }
-                }
-            }
-
             is RepositoryItemBinding -> {
                 binding.apply {
                     // Only shows icon if on setup or if it isn't a prebuilt repo.
