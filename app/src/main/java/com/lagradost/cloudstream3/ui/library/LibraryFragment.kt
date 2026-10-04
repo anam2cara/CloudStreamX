@@ -43,9 +43,7 @@ import com.lagradost.cloudstream3.utils.txt
 import com.lagradost.cloudstream3.ui.BaseFragment
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_LOAD
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_SHOW_METADATA
-import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.isLandscape
-import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadResult
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadSearchResult
 import com.lagradost.cloudstream3.utils.AppContextUtils.reduceDragSensitivity
@@ -97,7 +95,7 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
     private var toggleRandomButton = false
 
     override fun pickLayout(): Int? =
-        if (isLayout(PHONE)) R.layout.fragment_library else R.layout.fragment_library_tv
+        R.layout.fragment_library
 
     override fun onSaveInstanceState(outState: Bundle) {
         binding?.viewpager?.currentItem?.let { currentItem ->
@@ -109,23 +107,19 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
     private fun updateRandomVisibility(binding: FragmentLibraryBinding) {
         if (!toggleRandomButton) {
             binding.libraryRandom.isGone = true
-            binding.libraryRandomButtonTv.isGone = true
             return
         }
         val position = libraryViewModel.currentPage.value ?: 0
         val pages = (libraryViewModel.pages.value as? Resource.Success)?.value ?: return
         val hasItems = pages[position].items.isNotEmpty()
-        val isPhone = isLayout(PHONE)
-
-        binding.libraryRandom.isVisible = isPhone && hasItems
-        binding.libraryRandomButtonTv.isVisible = !isPhone && hasItems
+        binding.libraryRandom.isVisible = hasItems
     }
 
     override fun fixLayout(view: View) {
         fixSystemBarsPadding(
             view,
             padBottom = isLandscape(),
-            padLeft = !isLayout(PHONE)
+            padLeft = false
         )
     }
 
@@ -203,7 +197,6 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                     false
                 )
             binding.libraryRandom.visibility = View.GONE
-            binding.libraryRandomButtonTv.visibility = View.GONE
         }
 
         /**
