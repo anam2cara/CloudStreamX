@@ -1214,7 +1214,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         // CloudStreamX is phone-first: seed the recommended extension repository once.
         com.lagradost.cloudstream3.utils.Coroutines.ioSafe {
-            com.lagradost.cloudstream3.plugins.RepositoryManager.ensureDefaultRepositories()
+            com.lagradost.cloudstream3.plugins.RepositoryManager.ensureRecommendedPlugins(this@MainActivity)
         }
 
         // backup when we update the app, I don't trust myself to not boot lock users, might want to make this a setting?
