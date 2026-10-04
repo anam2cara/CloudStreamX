@@ -50,6 +50,7 @@ rhino = { strictly = "1.8.1" } # Requires minSdk 26 or later beginning at versio
 safefile = "0.0.8"
 shimmer = "0.5.0"
 tmdbJava = "2.13.0"
+tvprovider = "1.1.0"
 torrentserver = "7861970"
 video = "1.0.0"
 workRuntimeKtx = "2.11.2"
@@ -129,6 +130,7 @@ rhino = { module = "org.mozilla:rhino", version.ref = "rhino" }
 safefile = { module = "com.github.LagradOst:SafeFile", version.ref = "safefile" }
 shimmer = { module = "com.facebook.shimmer:shimmer", version.ref = "shimmer" }
 tmdb-java = { module = "com.uwetrottmann.tmdb2:tmdb-java", version.ref = "tmdbJava" }
+tvprovider = { module = "androidx.tvprovider:tvprovider", version.ref = "tvprovider" }
 torrentserver = { module = "com.github.recloudstream:torrentserver", version.ref = "torrentserver" }
 video = { module = "com.google.android.mediahome:video", version.ref = "video" }
 work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "workRuntimeKtx" }
