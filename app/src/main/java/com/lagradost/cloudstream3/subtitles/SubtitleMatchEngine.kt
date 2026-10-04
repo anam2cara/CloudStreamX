@@ -126,10 +126,6 @@ object SubtitleMatchEngine {
             }
         }
 
-        if (query.type == subtitle.type) {
-            score += 6
-        }
-
         val requestedRelease = releaseFingerprint(query.query)
         val resultRelease = releaseFingerprint(subtitle.name)
         if (requestedRelease.isNotEmpty() && resultRelease.isNotEmpty()) {
