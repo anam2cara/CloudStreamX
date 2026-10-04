@@ -115,6 +115,7 @@ import org.chromium.net.CronetEngine
 import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -730,6 +731,7 @@ class CS3IPlayer : IPlayer {
          * 3. Disk usage, as we simply use the same folder
          * */
         private var cronetEngine: CronetEngine? = null
+        private var cronetExecutor: ExecutorService? = null
 
         /**
          * How many active sessions we have.
@@ -767,12 +769,14 @@ class CS3IPlayer : IPlayer {
             if (activePlayers == 0 && id == cronetReleasedId) {
                 try {
                     cronetEngine?.shutdown()
+                    cronetExecutor?.shutdownNow()
                 } catch (t: Throwable) {
                     logError(t)
                 } finally {
                     Log.d(TAG, "CronetEngine shutdown")
-                    // Even if it fails to shutdown, the GC should take care of it
+                    // Even if shutdown fails, the GC should take care of the engine/executor.
                     cronetEngine = null
+                    cronetExecutor = null
                 }
             }
         }
@@ -828,13 +832,16 @@ class CS3IPlayer : IPlayer {
                 if (!cacheDirectory.exists()) {
                     cacheDirectory.mkdirs()
                 }
+                cronetExecutor = Executors.newSingleThreadExecutor()
                 CronetEngine.Builder(context)
                     .enableBrotli(true)
                     .enableHttp2(true)
                     .enableQuic(true)
                     .setStoragePath(cacheDirectory.absolutePath)
                     .setLibraryLoader(null)
-                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
+                    // Media segments are already handled by ExoPlayer SimpleCache when enabled.
+                    // Avoid maintaining a second media cache inside Cronet.
+                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISABLED, 0)
                     .build().also { buildEngine ->
                         Log.d(
                             TAG,
@@ -843,6 +850,8 @@ class CS3IPlayer : IPlayer {
                         cronetEngine = buildEngine
                     }
             } catch (t: Throwable) {
+                cronetExecutor?.shutdownNow()
+                cronetExecutor = null
                 logError(t)
                 // Something went wrong, so we use the backup okhttp
                 null
@@ -860,11 +869,11 @@ class CS3IPlayer : IPlayer {
 
             val source = if (interceptor == null) {
                 if (engine == null) {
-                    Log.d(TAG, "Using DefaultHttpDataSource for $link")
+                    Log.d(TAG, "Using OkHttpDataSource fallback for $link")
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetExecutor ?: Executors.newSingleThreadExecutor().also { cronetExecutor = it })
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
