@@ -20,7 +20,7 @@ class SubtitleMatchEngineTest {
             subtitle("The Bear S02E04 1080p WEB-DL", season = 2, episode = 4, year = 2023),
             subtitle("The Bear S02E03 1080p WEB-DL", season = 2, episode = 3, year = 2023)
         ))
-        assertEquals(2, result.size)
+        assertEquals(1, result.size)
         assertTrue(result.first().name.contains("E03"))
     }
 
@@ -44,4 +44,16 @@ class SubtitleMatchEngineTest {
         ))
         assertEquals("id", result.first().lang)
     }
+
+    @Test
+    fun episodeIsInferredFromSubtitleNameWhenMetadataIsMissing() {
+        val query = SubtitleSearch(query = "The Bear", lang = "en", seasonNumber = 2, epNumber = 3)
+        val result = SubtitleMatchEngine.rank(query, listOf(
+            subtitle("The Bear S02E04 1080p"),
+            subtitle("The Bear S02E03 1080p")
+        ))
+        assertEquals(1, result.size)
+        assertTrue(result.first().name.contains("E03"))
+    }
+
 }
