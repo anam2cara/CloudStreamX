@@ -9,6 +9,7 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.safeAsync
@@ -277,6 +278,39 @@ object RepositoryManager {
     /** Add built-in repositories once without creating duplicates. */
     suspend fun ensureDefaultRepositories() {
         DEFAULT_REPOSITORIES.forEach { addRepository(it) }
+    }
+
+    suspend fun ensureRecommendedPlugins(activity: android.app.Activity) {
+        ensureDefaultRepositories()
+        val targets = setOf("streamplay", "stremioaddon", "stremiox")
+        val repositories = getRepositories()
+        repositories.amap { repository ->
+            getRepoPlugins(repository).orEmpty()
+                .filter { wrapper ->
+                    val name = wrapper.plugin.name.trim().lowercase()
+                    val internal = wrapper.plugin.internalName.trim().lowercase()
+                    (name in targets || internal in targets) &&
+                        wrapper.plugin.status != PROVIDER_STATUS_DOWN
+                }
+                .forEach { wrapper ->
+                    val metadata = wrapper.plugin
+                    val existing = PluginManager.getPluginPath(
+                        activity,
+                        metadata.internalName,
+                        repository.url
+                    )
+                    if (!existing.exists()) {
+                        PluginManager.downloadPlugin(
+                            activity,
+                            metadata.url,
+                            metadata.fileHash,
+                            metadata.internalName,
+                            repository.url,
+                            true
+                        )
+                    }
+                }
+        }
     }
 
     /**
