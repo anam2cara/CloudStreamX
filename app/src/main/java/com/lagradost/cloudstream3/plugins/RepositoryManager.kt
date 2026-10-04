@@ -7,7 +7,6 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.context
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.R
-import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
 import com.lagradost.cloudstream3.mvvm.logError
@@ -284,32 +283,34 @@ object RepositoryManager {
         ensureDefaultRepositories()
         val targets = setOf("streamplay", "stremioaddon", "stremiox")
         val repositories = getRepositories()
-        repositories.amap { repository ->
-            getRepoPlugins(repository).orEmpty()
-                .filter { wrapper ->
-                    val name = wrapper.plugin.name.trim().lowercase()
-                    val internal = wrapper.plugin.internalName.trim().lowercase()
-                    (name in targets || internal in targets) &&
-                        wrapper.plugin.status != PROVIDER_STATUS_DOWN
+        for (repository in repositories) {
+            val plugins = getRepoPlugins(repository).orEmpty()
+            for (wrapper in plugins) {
+                val name = wrapper.plugin.name.trim().lowercase()
+                val internal = wrapper.plugin.internalName.trim().lowercase()
+                if ((name !in targets && internal !in targets) ||
+                    wrapper.plugin.status == PROVIDER_STATUS_DOWN
+                ) {
+                    continue
                 }
-                .forEach { wrapper ->
-                    val metadata = wrapper.plugin
-                    val existing = PluginManager.getPluginPath(
+
+                val metadata = wrapper.plugin
+                val existing = PluginManager.getPluginPath(
+                    activity,
+                    metadata.internalName,
+                    repository.url
+                )
+                if (!existing.exists()) {
+                    PluginManager.downloadPlugin(
                         activity,
+                        metadata.url,
+                        metadata.fileHash,
                         metadata.internalName,
-                        repository.url
+                        repository.url,
+                        true
                     )
-                    if (!existing.exists()) {
-                        PluginManager.downloadPlugin(
-                            activity,
-                            metadata.url,
-                            metadata.fileHash,
-                            metadata.internalName,
-                            repository.url,
-                            true
-                        )
-                    }
                 }
+            }
         }
     }
 
