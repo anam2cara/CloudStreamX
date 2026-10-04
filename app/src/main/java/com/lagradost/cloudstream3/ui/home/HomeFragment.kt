@@ -558,8 +558,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
     }
 
-    override fun pickLayout(): Int? =
-        if (isLayout(PHONE)) R.layout.fragment_home else R.layout.fragment_home_tv
+    override fun pickLayout(): Int? = R.layout.fragment_home
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -598,10 +597,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     var lastSavedHomepage: String? = null
 
     fun saveHomepageToTV(page: Map<String, HomeViewModel.ExpandableHomepageList>) {
-        // No need to update for phone
-        if (isLayout(PHONE)) {
-            return
-        }
+        // TV homepage persistence is retired in CloudStreamX.
+        return
         val (name, data) = page.entries.firstOrNull() ?: return
         // Modifying homepage is an expensive operation, and therefore we avoid it at all cost
         if (name == lastSavedHomepage) {
@@ -622,7 +619,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             view,
             padTop = false,
             padBottom = isLandscape(),
-            padLeft = isLayout(TV or EMULATOR)
+            padLeft = false
         )
 
         // Fix grid
@@ -656,7 +653,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             homeMasterRecycler.setRecycledViewPool(ParentItemAdapter.sharedPool)
             homeMasterRecycler.adapter = homeMasterAdapter
 
-            homeApiFab.isVisible = isLayout(PHONE)
+            homeApiFab.isVisible = true
 
             homePreviewReloadProvider.setOnClickListener {
                 homeViewModel.loadAndCancel(
@@ -765,7 +762,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                                 .flatMap { it.list.list }
                                 .distinctBy { it.url }
                             val hasItems = distinct.isNotEmpty()
-                            val isPhone = isLayout(PHONE)
+                            val isPhone = true
                             val randomClickListener = View.OnClickListener {
                                 distinct.randomOrNull()?.let { activity.loadSearchResult(it) }
                             }
@@ -894,11 +891,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     }
 
     private fun handleTvBackPress(helper: BackPressedCallbackHelper.CallbackHelper) {
-        // Only apply custom behavior on TV interface
-        if (!isLayout(TV)) {
-            helper.runDefault()
-            return
-        }
+        // TV-specific navigation is retired; use normal Android back behavior.
+        helper.runDefault()
+        return
         val currentFocus = activity?.currentFocus ?: run {
             helper.runDefault()
             return
