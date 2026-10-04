@@ -40,29 +40,22 @@ class HomeScrollAdapter(
         item: LoadResponse,
         position: Int,
     ) {
-        val binding = holder.view
-
+        val binding = holder.view as? HomeScrollViewBinding ?: return
         val posterUrl = item.backgroundPosterUrl ?: item.posterUrl
 
-        when (binding) {
-            is HomeScrollViewBinding -> {
-                binding.homeScrollPreview.loadImage(posterUrl)
-                binding.homeScrollPreviewTags.apply {
-                    text = item.tags?.joinToString(" • ") ?: ""
-                    isGone = item.tags.isNullOrEmpty()
-                    maxLines = 2
-                }
-                binding.homeScrollPreviewTitle.text = item.name.html()
-
-                bindLogo(
-                    url = item.logoUrl,
-                    headers = item.posterHeaders,
-                    titleView = binding.homeScrollPreviewTitle,
-                    logoView = binding.homePreviewLogo
-                )
-            }
-                binding.homeScrollPreview.loadImage(posterUrl)
-            }
+        binding.homeScrollPreview.loadImage(posterUrl)
+        binding.homeScrollPreviewTags.apply {
+            text = item.tags?.joinToString(" • ") ?: ""
+            isGone = item.tags.isNullOrEmpty()
+            maxLines = 2
         }
+        binding.homeScrollPreviewTitle.text = item.name.html()
+
+        bindLogo(
+            url = item.logoUrl,
+            headers = item.posterHeaders,
+            titleView = binding.homeScrollPreviewTitle,
+            logoView = binding.homePreviewLogo
+        )
     }
 }
