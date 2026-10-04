@@ -115,6 +115,7 @@ import org.chromium.net.CronetEngine
 import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -123,6 +124,7 @@ import kotlin.uuid.toJavaUuid
 
 const val TAG = "CS3ExoPlayer"
 const val PREFERRED_AUDIO_LANGUAGE_KEY = "preferred_audio_language"
+const val PREFERRED_PLAYBACK_SPEED_KEY = "preferred_playback_speed"
 
 /** toleranceBeforeUs – The maximum time that the actual position seeked to may precede the
  * requested seek position, in microseconds. Must be non-negative. */
@@ -160,7 +162,7 @@ class CS3IPlayer : IPlayer {
         } ?: false
 
     private var ignoreSSL: Boolean = true
-    private var playBackSpeed: Float = 1.0f
+    private var playBackSpeed: Float = getPreferredPlaybackSpeed()
 
     private var lastMuteVolume: Float = 1.0f
 
@@ -379,38 +381,89 @@ class CS3IPlayer : IPlayer {
             ?: return
     }
 
+    private fun isAllowedAudioLanguage(language: String?): Boolean {
+        val baseLanguage = language?.substringBefore('-')?.lowercase()
+        return baseLanguage == "en" || baseLanguage == "ja"
+    }
+
+    private fun getAllowedAudioTrack(
+        groups: List<Tracks.Group>,
+        preferredLanguage: String? = preferredAudioTrackLanguage
+    ): Triple<TrackGroup, Int, Format>? {
+        val preferredBase = preferredLanguage?.substringBefore('-')?.lowercase()
+        return groups.filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
+            .asSequence()
+            .flatMap { group ->
+                (0 until group.mediaTrackGroup.length).asSequence().map { index ->
+                    Triple(group.mediaTrackGroup, index, group.mediaTrackGroup.getFormat(index))
+                }
+            }
+            .filter { (_, _, format) -> isAllowedAudioLanguage(format.language) }
+            .sortedBy { (_, _, format) ->
+                when (format.language?.substringBefore('-')?.lowercase()) {
+                    preferredBase -> 0
+                    "en" -> 1
+                    "ja" -> 2
+                    else -> 3
+                }
+            }
+            .firstOrNull()
+    }
+
+    private fun enforceAllowedAudioTrack() {
+        val player = exoPlayer ?: return
+        val selectedAllowed = player.currentTracks.groups
+            .filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
+            .any { group ->
+                (0 until group.mediaTrackGroup.length).any { index ->
+                    group.isTrackSelected(index) &&
+                        isAllowedAudioLanguage(group.mediaTrackGroup.getFormat(index).language)
+                }
+            }
+        if (selectedAllowed) return
+        val allowed = getAllowedAudioTrack(player.currentTracks.groups) ?: return
+        val (trackGroup, trackIndex, _) = allowed
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(TRACK_TYPE_AUDIO)
+            .setOverrideForType(TrackSelectionOverride(trackGroup, trackIndex))
+            .build()
+    }
+
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
+        if (trackLanguage != null && !isAllowedAudioLanguage(trackLanguage)) return
         preferredAudioTrackLanguage = trackLanguage
         id?.let { trackId ->
-            val trackFormatIndex = formatIndex ?: 0
+            val normalizedTrackId = trackId.stripTrackId()
             exoPlayer?.currentTracks?.groups
-                ?.filter { it.type == TRACK_TYPE_AUDIO }
-                ?.find { group ->
-                    group.getFormats().any { (format, _) ->
-                        format.id == trackId
+                ?.filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
+                ?.firstNotNullOfOrNull { group ->
+                    (0 until group.mediaTrackGroup.length).firstNotNullOfOrNull { index ->
+                        val format = group.mediaTrackGroup.getFormat(index)
+                        if (format.id?.stripTrackId() == normalizedTrackId &&
+                            isAllowedAudioLanguage(format.language)
+                        ) TrackSelectionOverride(group.mediaTrackGroup, index) else null
                     }
                 }
-                ?.let { group ->
-                    exoPlayer?.trackSelectionParameters
-                        ?.buildUpon()
-                        ?.setOverrideForType(
-                            TrackSelectionOverride(
-                                group.mediaTrackGroup,
-                                trackFormatIndex
-                            )
-                        )
-                        ?.build()
-                }
-                ?.let { newParams ->
-                    exoPlayer?.trackSelectionParameters = newParams
+                ?.let { override ->
+                    exoPlayer?.trackSelectionParameters?.let { currentParameters ->
+                        exoPlayer?.trackSelectionParameters = currentParameters
+                            .buildUpon()
+                            .clearOverridesOfType(TRACK_TYPE_AUDIO)
+                            .setOverrideForType(override)
+                            .build()
+                    }
                     return
                 }
         }
-        // Fallback to language-based selection
-        exoPlayer?.trackSelectionParameters = exoPlayer?.trackSelectionParameters
-            ?.buildUpon()
-            ?.setPreferredAudioLanguage(trackLanguage)
-            ?.build() ?: return
+        exoPlayer?.trackSelectionParameters?.let { currentParameters ->
+            exoPlayer?.trackSelectionParameters = currentParameters
+                .buildUpon()
+                .clearOverridesOfType(TRACK_TYPE_AUDIO)
+                .setPreferredAudioLanguage(trackLanguage?.takeIf { isAllowedAudioLanguage(it) })
+                .build()
+        }
+        enforceAllowedAudioTrack()
     }
 
     /**
@@ -469,7 +522,9 @@ class CS3IPlayer : IPlayer {
         var currentAudioTrack: AudioTrack? = null
         val audioTracks = allTrackGroups.filter { it.type == TRACK_TYPE_AUDIO }
             .flatMap { group ->
-                group.getFormats().map { (format, formatIndex) ->
+                group.getFormats()
+                    .filter { (format, _) -> isAllowedAudioLanguage(format.language) }
+                    .map { (format, formatIndex) ->
                     val audioTrack = format.toAudioTrack(formatIndex)
                     if (group.isTrackSelected(formatIndex)) {
                         currentAudioTrack = audioTrack
@@ -654,12 +709,20 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPlaybackSpeed(speed: Float) {
-        exoPlayer?.setPlaybackSpeed(speed)
-        playBackSpeed = speed
+        val normalized = speed.coerceIn(0.25f, 4.0f)
+        exoPlayer?.setPlaybackSpeed(normalized)
+        playBackSpeed = normalized
+        setKey("$currentAccount/$PREFERRED_PLAYBACK_SPEED_KEY", normalized)
     }
 
     companion object {
         private const val CRONET_TIMEOUT_MS = 15_000
+
+        private fun getPreferredPlaybackSpeed(): Float {
+            return getKey("$currentAccount/$PREFERRED_PLAYBACK_SPEED_KEY", 1.0f)
+                ?.coerceIn(0.25f, 4.0f)
+                ?: 1.0f
+        }
 
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
@@ -668,6 +731,7 @@ class CS3IPlayer : IPlayer {
          * 3. Disk usage, as we simply use the same folder
          * */
         private var cronetEngine: CronetEngine? = null
+        private var cronetExecutor: ExecutorService? = null
 
         /**
          * How many active sessions we have.
@@ -705,12 +769,14 @@ class CS3IPlayer : IPlayer {
             if (activePlayers == 0 && id == cronetReleasedId) {
                 try {
                     cronetEngine?.shutdown()
+                    cronetExecutor?.shutdownNow()
                 } catch (t: Throwable) {
                     logError(t)
                 } finally {
                     Log.d(TAG, "CronetEngine shutdown")
-                    // Even if it fails to shutdown, the GC should take care of it
+                    // Even if shutdown fails, the GC should take care of the engine/executor.
                     cronetEngine = null
+                    cronetExecutor = null
                 }
             }
         }
@@ -763,17 +829,19 @@ class CS3IPlayer : IPlayer {
             // https://gist.github.com/ShivamKumarJha/3c8398b47053ae05112d2a8f8b5de531
             return try {
                 val cacheDirectory = File(context.cacheDir, "CronetEngine")
-                cacheDirectory.deleteRecursively()
                 if (!cacheDirectory.exists()) {
                     cacheDirectory.mkdirs()
                 }
+                cronetExecutor = Executors.newSingleThreadExecutor()
                 CronetEngine.Builder(context)
                     .enableBrotli(true)
                     .enableHttp2(true)
                     .enableQuic(true)
                     .setStoragePath(cacheDirectory.absolutePath)
                     .setLibraryLoader(null)
-                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
+                    // Media segments are already handled by ExoPlayer SimpleCache when enabled.
+                    // Avoid maintaining a second media cache inside Cronet.
+                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISABLED, 0)
                     .build().also { buildEngine ->
                         Log.d(
                             TAG,
@@ -782,6 +850,8 @@ class CS3IPlayer : IPlayer {
                         cronetEngine = buildEngine
                     }
             } catch (t: Throwable) {
+                cronetExecutor?.shutdownNow()
+                cronetExecutor = null
                 logError(t)
                 // Something went wrong, so we use the backup okhttp
                 null
@@ -799,11 +869,11 @@ class CS3IPlayer : IPlayer {
 
             val source = if (interceptor == null) {
                 if (engine == null) {
-                    Log.d(TAG, "Using DefaultHttpDataSource for $link")
+                    Log.d(TAG, "Using OkHttpDataSource fallback for $link")
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetExecutor ?: Executors.newSingleThreadExecutor().also { cronetExecutor = it })
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
@@ -844,7 +914,7 @@ class CS3IPlayer : IPlayer {
                 SimpleCache(
                     File(
                         context.cacheDir, "exoplayer"
-                    ).also { deleteFileOnExit(it) }, // Ensures always fresh file
+                    ), // Ensures always fresh file
                     LeastRecentlyUsedCacheEvictor(cacheSize),
                     databaseProvider
                 )
@@ -1258,14 +1328,18 @@ class CS3IPlayer : IPlayer {
         val dataSourceFactory = if (onlineSource == null) {
             null
         } else {
-            if (simpleCache == null)
-                simpleCache = getCache(context, simpleCacheSize)
-
-            val cacheFactory = CacheDataSource.Factory().apply {
-                simpleCache?.let { setCache(it) }
-                setUpstreamDataSourceFactory(onlineSource)
+            if (simpleCacheSize <= 0L) {
+                // Cache is disabled by default. Avoid creating SimpleCache/SQLite state when no cache budget is configured.
+                onlineSource
+            } else {
+                if (simpleCache == null)
+                    simpleCache = getCache(context, simpleCacheSize)
+                simpleCache?.let {
+                    CacheDataSource.Factory()
+                        .setCache(it)
+                        .setUpstreamDataSourceFactory(onlineSource)
+                } ?: onlineSource
             }
-            cacheFactory
         }
 
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
@@ -1415,6 +1489,7 @@ class CS3IPlayer : IPlayer {
 
             event(PlayerAttachedEvent(exoPlayer))
             exoPlayer?.prepare()
+            enforceAllowedAudioTrack()
 
             // For offline fragmented MP4s, FLAG_MERGE_FRAGMENTED_SIDX builds the SIDX seek map
             // incrementally as data is buffered. The initial seek resolves to the nearest merged
@@ -1450,6 +1525,7 @@ class CS3IPlayer : IPlayer {
             exoPlayer?.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
                     safe {
+                        enforceAllowedAudioTrack()
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
 
                         playerSelectedSubtitleTracks =

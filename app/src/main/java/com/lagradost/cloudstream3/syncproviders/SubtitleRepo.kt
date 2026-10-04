@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.APIHolder.unixTime
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities.SubtitleEntity
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities.SubtitleSearch
 import com.lagradost.cloudstream3.subtitles.SubtitleResource
+import com.lagradost.cloudstream3.subtitles.SubtitleMatchEngine
 import com.lagradost.cloudstream3.utils.Coroutines.atomicListOf
 
 /** Stateless safe abstraction of SubtitleAPI */
@@ -75,7 +76,8 @@ class SubtitleRepo(override val api: SubtitleAPI) : AuthRepo(api) {
             }
 
             if (cached != null) return@runCatching cached
-            val returnValue = api.search(freshAuth(), query) ?: emptyList()
+            val rawValue = api.search(freshAuth(), query) ?: emptyList()
+            val returnValue = SubtitleMatchEngine.rank(query, rawValue)
 
             // only cache valid return values
             if (returnValue.isNotEmpty()) {
