@@ -201,11 +201,11 @@ object RepositoryManager {
      */
     suspend fun getRepoPlugins(repositoryData: RepositoryData): List<PluginWrapper>? {
         val repo = parseRepository(repositoryData.url) ?: return null
-        val list = repo.pluginLists.amap { url ->
+        val list = repo.pluginLists.flatMap { url ->
             parsePlugins(url).map {
                 PluginWrapper(repo, repositoryData, it)
             }
-        }.flatten()
+        }
         return list
     }
 
