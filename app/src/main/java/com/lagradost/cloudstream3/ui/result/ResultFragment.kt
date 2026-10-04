@@ -359,11 +359,6 @@ object ResultFragment {
             getStoredData(it)
         }
 
-        // This is to band-aid FireTV navigation
-        val isTv = isTvSettings()
-        result_season_button?.isFocusableInTouchMode = isTv
-        result_episode_select?.isFocusableInTouchMode = isTv
-        result_dub_select?.isFocusableInTouchMode = isTv
             if (storedData?.url != null) {
                 if (restart || !viewModel.hasLoaded()) {
                     //viewModel.clear()
