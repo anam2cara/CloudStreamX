@@ -232,8 +232,8 @@ dependencies {
     // Android Core & Lifecycle
     implementation(libs.core.ktx)
     implementation(libs.activity.ktx)
-    implementation(libs.annotation)
-    implementation(libs.appcompat)
+    implementation(libs.annotation)    implementation(libs.appcompat)
+    implementation(libs.tvprovider)
     implementation(libs.fragment.ktx)
     implementation(libs.bundles.lifecycle)
     implementation(libs.bundles.navigation)

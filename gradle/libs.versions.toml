@@ -65,6 +65,7 @@ versionCode = "29793098"
 versionName = "4.8.0"
 
 [libraries]
+tvprovider = { module = "androidx.tvprovider:tvprovider", version.ref = "tvprovider" }
 activity-ktx = { module = "androidx.activity:activity-ktx", version.ref = "activityKtx" }
 anime-db = { module = "com.github.recloudstream:anime-db", version.ref = "animeDb" }
 annotation = { module = "androidx.annotation:annotation", version.ref = "annotation" }
