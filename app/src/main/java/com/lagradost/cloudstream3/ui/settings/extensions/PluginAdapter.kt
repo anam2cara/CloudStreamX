@@ -215,18 +215,15 @@ class PluginAdapter(
         } else {
             null
         }
-        if (item.isDownloaded) {
-            val health = ProviderHealthTracker.getExtensionAssessment(installedPluginPath)
-            binding.providerHealthStatus.isVisible = true
-            binding.providerHealthStatus.text =
-                ProviderHealthTracker.formatExtensionSummary(itemView.context, health)
-            binding.providerHealthStatus.setTextColor(
-                ProviderHealthTracker.statusColor(itemView.context, health.level)
-            )
-        } else {
-            binding.providerHealthStatus.isVisible = false
-            binding.providerHealthStatus.text = ""
-        }
+        val health = ProviderHealthTracker.getExtensionAssessment(
+            installedPluginPath.takeIf { item.isDownloaded }
+        )
+        binding.providerHealthStatus.isVisible = true
+        binding.providerHealthStatus.text =
+            ProviderHealthTracker.formatExtensionSummary(itemView.context, health)
+        binding.providerHealthStatus.setTextColor(
+            ProviderHealthTracker.statusColor(itemView.context, health.level)
+        )
 
         binding.subText.isGone = metadata.description.isNullOrBlank()
         binding.subText.text = metadata.description.html()
