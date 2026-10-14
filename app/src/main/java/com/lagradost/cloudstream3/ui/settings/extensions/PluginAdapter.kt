@@ -205,8 +205,13 @@ class PluginAdapter(
 
         val installedPluginPath = if (item.isDownloaded) {
             (PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList())
-                .firstOrNull { it.internalName.equals(metadata.internalName, ignoreCase = true) }
+                .firstOrNull {
+                    it.filePath == metadata.url || it.url == metadata.url
+                }
                 ?.filePath
+                ?: (PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList())
+                    .firstOrNull { it.internalName.equals(metadata.internalName, ignoreCase = true) }
+                    ?.filePath
         } else {
             null
         }
