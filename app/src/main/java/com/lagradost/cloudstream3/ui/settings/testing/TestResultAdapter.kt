@@ -94,7 +94,31 @@ class TestResultAdapter() :
                     (messages?.let { "\n\nError: $it" } ?: "") +
                     (stackTrace?.let { "\n\n$it" } ?: "")
 
-        failDescription.text = messages?.lastLine() ?: resultLog.lastLine()
+        val context = itemView.context
+        val durationText = context.getString(
+            R.string.provider_test_duration,
+            result.durationMs / 1000.0
+        )
+        val stageText = when (result.failedStage) {
+            "homepage" -> context.getString(R.string.provider_test_stage_homepage)
+            "search" -> context.getString(R.string.provider_test_stage_search)
+            "content" -> context.getString(R.string.provider_test_stage_content)
+            "links" -> context.getString(R.string.provider_test_stage_links)
+            "complete" -> context.getString(R.string.provider_test_stage_complete)
+            else -> result.failedStage ?: context.getString(R.string.error)
+        }
+        val failureText = messages?.lastLine() ?: resultLog.lastLine()
+            ?: context.getString(R.string.error)
+        failDescription.text = if (result.success) {
+            context.getString(R.string.provider_test_completed_in, durationText)
+        } else {
+            context.getString(
+                R.string.provider_test_failed_at_stage,
+                stageText,
+                failureText,
+                durationText
+            )
+        }
 
         logButton.setOnClickListener {
             val builder: AlertDialog.Builder =
