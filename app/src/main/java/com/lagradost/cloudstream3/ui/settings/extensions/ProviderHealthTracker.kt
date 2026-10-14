@@ -209,9 +209,9 @@ object ProviderHealthTracker {
         }
 
         val providers = APIHolder.allProviders.withLock {
-            filter { it.sourcePlugin == pluginPath }
+            APIHolder.allProviders
+                .filter { it.sourcePlugin == pluginPath }
                 .distinctBy { it.name to it.mainUrl }
-                .toList()
         }
 
         if (providers.isEmpty()) {
