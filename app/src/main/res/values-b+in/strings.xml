@@ -747,4 +747,15 @@
     <string name="player_is_live">Live</string>
     <string name="video_singular">Video</string>
     <string name="skip_type_preview">Pratinjau</string>
+
+    <string name="provider_health_optimal">Optimal</string>
+    <string name="provider_health_stable">Stabil</string>
+    <string name="provider_health_broken">Gagal berulang</string>
+    <string name="provider_health_test_passed">Lolos tes; pemutaran belum terverifikasi</string>
+    <string name="provider_health_retest">Hasil campuran — perlu tes ulang</string>
+    <string name="provider_health_limited">Bukti playback belum cukup</string>
+    <string name="provider_health_unknown">Belum diuji</string>
+    <string name="provider_health_no_provider">Provider video aktif tidak ditemukan</string>
+    <string name="provider_health_playback_evidence">%1$d percobaan playback</string>
+    <string name="provider_health_summary_many">%1$d provider: %2$d optimal, %3$d stabil, %4$d gagal berulang, %5$d perlu tes ulang</string>
 </resources>
