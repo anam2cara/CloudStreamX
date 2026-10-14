@@ -1,8 +1,11 @@
 package com.lagradost.cloudstream3.utils
 
+import android.os.SystemClock
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.mvvm.logError
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.random.Random
 
 object TestingUtils {
@@ -59,9 +62,10 @@ object TestingUtils {
     class TestResultProvider(
         success: Boolean,
         val log: List<Logger.Message>,
-        val exception: Throwable?
-    ) :
-        TestResult(success)
+        val exception: Throwable?,
+        val durationMs: Long = 0L,
+        val failedStage: String? = null
+    ) : TestResult(success)
 
     @Throws(AssertionError::class, CancellationException::class)
     suspend fun testHomepage(
@@ -266,6 +270,10 @@ object TestingUtils {
         return TestResult.Pass
     }
 
+    private const val MAX_CONCURRENT_PROVIDER_TESTS = 3
+    private const val PROVIDER_TEST_TIMEOUT_MS = 45_000L
+    private val providerTestSemaphore = Semaphore(MAX_CONCURRENT_PROVIDER_TESTS)
+
     fun getDeferredProviderTests(
         scope: CoroutineScope,
         providers: Array<MainAPI>,
@@ -274,53 +282,102 @@ object TestingUtils {
         providers.forEach { api ->
             scope.launch {
                 val logger = Logger()
+                var stage = "homepage"
+                var testStartedAt = 0L
 
                 val result = try {
-                    logger.log("Trying ${api.name}")
+                    // Avoid issuing requests to every installed provider at once.
+                    providerTestSemaphore.withPermit {
+                        testStartedAt = SystemClock.elapsedRealtime()
+                        val passed = withTimeout(PROVIDER_TEST_TIMEOUT_MS) {
+                            logger.log("Trying ${api.name}")
 
-                    // Test Homepage
-                    val homepage = testHomepage(api, logger)
-                    assertTrue("Homepage failed to load", homepage.success)
-                    val homePageList = (homepage as? TestResultList)?.results ?: emptyList()
+                            stage = "homepage"
+                            val homepage = testHomepage(api, logger)
+                            assertTrue("Homepage failed to load", homepage.success)
+                            val homePageList = (homepage as? TestResultList)?.results ?: emptyList()
 
-                    // Test Search Results
-                    val searchQueries =
-                        // Use the random 3 home page results as queries since they are guaranteed to exist
-                        (homePageList.shuffled(Random).take(3).map { it.name.split(" ").first() } +
-                                // If home page is sparse then use generic search queries
-                                listOf("over", "iron", "guy")).take(3)
+                            stage = "search"
+                            val searchQueries =
+                                // Use homepage titles where available; generic terms are a fallback.
+                                (homePageList.shuffled(Random).take(3).map { it.name.split(" ").first() } +
+                                        listOf("over", "iron", "guy")).take(3)
 
-                    val searchResults = testSearch(api, searchQueries, logger)
-                    assertTrue("Failed to get search results", searchResults.success)
-                    searchResults as TestResultList
+                            val searchResults = testSearch(api, searchQueries, logger)
+                            assertTrue("Failed to get search results", searchResults.success)
+                            searchResults as TestResultList
 
-                    // Test Load and LoadLinks
-                    // Only try the first 3 search results to prevent spamming
-                    val success = searchResults.results.take(3).any { searchResponse ->
-                        logger.log("Testing search result: ${searchResponse.url}")
-                        val loadResponse = testLoad(api, searchResponse, logger)
-                        if (loadResponse !is TestResultLoad) {
-                            false
-                        } else {
-                            if (loadResponse.shouldLoadLinks) {
-                                testLinkLoading(api, loadResponse.extractorData, logger).success
-                            } else {
-                                logger.log("Skipping link loading test")
+                            // Try up to three candidates. One broken title should not fail an otherwise
+                            // usable provider when another candidate can be loaded.
+                            var candidatePassed = false
+                            for (searchResponse in searchResults.results.take(3)) {
+                                logger.log("Testing search result: ${searchResponse.url}")
+                                try {
+                                    stage = "content"
+                                    val loadResponse = testLoad(api, searchResponse, logger)
+                                    val loadResult = loadResponse as? TestResultLoad
+                                        ?: continue
+
+                                    if (loadResult.shouldLoadLinks) {
+                                        stage = "links"
+                                        if (!testLinkLoading(api, loadResult.extractorData, logger).success) {
+                                            continue
+                                        }
+                                    } else {
+                                        logger.log("Skipping link loading test for custom media")
+                                    }
+
+                                    candidatePassed = true
+                                    break
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    logger.warn(
+                                        "Skipping candidate after $stage failure: ${e.message ?: e::class.simpleName}"
+                                    )
+                                }
+                            }
+
+                            if (candidatePassed) {
+                                stage = "complete"
+                                logger.log("Provider ${api.name} passed diagnostic checks")
                                 true
+                            } else {
+                                stage = "links"
+                                logger.error("No tested result passed content and link checks")
+                                false
                             }
                         }
-                    }
 
-                    if (success) {
-                        logger.log("Success ${api.name}")
-                        TestResultProvider(true, logger.getRawLog(), null)
-                    } else {
-                        logger.error("Link loading failed")
-                        TestResultProvider(false, logger.getRawLog(), null)
+                        TestResultProvider(
+                            passed,
+                            logger.getRawLog(),
+                            null,
+                            (SystemClock.elapsedRealtime() - testStartedAt).coerceAtLeast(0L),
+                            stage
+                        )
                     }
+                } catch (e: TimeoutCancellationException) {
+                    val elapsed = if (testStartedAt > 0L) {
+                        (SystemClock.elapsedRealtime() - testStartedAt).coerceAtLeast(0L)
+                    } else {
+                        PROVIDER_TEST_TIMEOUT_MS
+                    }
+                    logger.error("Provider test timed out during $stage after ${elapsed} ms")
+                    TestResultProvider(false, logger.getRawLog(), e, elapsed, stage)
+                } catch (e: CancellationException) {
+                    // Stop really stops the test; it must not be turned into a provider failure.
+                    throw e
                 } catch (e: Throwable) {
-                    TestResultProvider(false, logger.getRawLog(), e)
+                    val elapsed = if (testStartedAt > 0L) {
+                        (SystemClock.elapsedRealtime() - testStartedAt).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    logger.error("Provider test failed during $stage: ${e.message ?: e::class.simpleName}")
+                    TestResultProvider(false, logger.getRawLog(), e, elapsed, stage)
                 }
+
                 callback.invoke(api, result)
             }
         }
