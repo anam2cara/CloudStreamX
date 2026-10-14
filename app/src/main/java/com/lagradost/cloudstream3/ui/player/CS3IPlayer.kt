@@ -338,6 +338,12 @@ class CS3IPlayer : IPlayer {
             Regex("""\b(tamil|hindi)\b""").containsMatchIn(value)
     }
 
+    private fun isTamilOrHindiDubAudioUrl(url: String): Boolean {
+        val normalized = url.lowercase()
+        return Regex("""\\b(tamil|hindi)\\b""").containsMatchIn(normalized) ||
+            Regex("""(?:^|[/_.?&=-])(tam|hin)(?:[-_.?&=]|$)""").containsMatchIn(normalized)
+    }
+
     private fun Format.isTamilOrHindiDub(): Boolean {
         val languageTag = language.orEmpty().lowercase()
         val languageCode = languageTag.substringBefore('-').substringBefore('_')
@@ -1827,7 +1833,10 @@ class CS3IPlayer : IPlayer {
         audioTracks: List<AudioFile>,
         interceptor: Interceptor?,
     ): List<MediaSource> {
-        return audioTracks.mapNotNull { audio ->
+        return audioTracks.filterNot { audio ->
+            // AudioFile currently exposes only URL and headers, so use URL hints when present.
+            isTamilOrHindiDubAudioUrl(audio.url)
+        }.mapNotNull { audio ->
             try {
                 val mediaItem = getMediaItem(MimeTypes.AUDIO_UNKNOWN, audio.url)
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
