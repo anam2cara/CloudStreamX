@@ -803,4 +803,5 @@
     <string name="provider_health_no_provider">No active video provider found</string>
     <string name="provider_health_playback_evidence">%1$d playback attempts</string>
     <string name="provider_health_summary_many">%1$d providers: %2$d optimal, %3$d stable, %4$d repeated failures, %5$d need retest</string>
+    <string name="provider_health_test_status">Health: %1$s</string>
 </resources>
