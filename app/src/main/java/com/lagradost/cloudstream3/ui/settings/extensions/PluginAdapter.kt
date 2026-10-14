@@ -15,6 +15,7 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.databinding.RepositoryItemBinding
 import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.ui.settings.extensions.ProviderHealthTracker
 import com.lagradost.cloudstream3.plugins.PluginWrapper
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.NoStateAdapter
@@ -202,6 +203,26 @@ class PluginAdapter(
                 name
             ) else txt(name)
         )
+
+        val installedPluginPath = if (item.isDownloaded) {
+            (PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList())
+                .firstOrNull { it.internalName.equals(metadata.internalName, ignoreCase = true) }
+                ?.filePath
+        } else {
+            null
+        }
+        if (item.isDownloaded) {
+            val health = ProviderHealthTracker.getExtensionAssessment(installedPluginPath)
+            binding.providerHealthStatus.isVisible = true
+            binding.providerHealthStatus.text =
+                ProviderHealthTracker.formatExtensionSummary(itemView.context, health)
+            binding.providerHealthStatus.setTextColor(
+                ProviderHealthTracker.statusColor(itemView.context, health.level)
+            )
+        } else {
+            binding.providerHealthStatus.isVisible = false
+            binding.providerHealthStatus.text = ""
+        }
 
         binding.subText.isGone = metadata.description.isNullOrBlank()
         binding.subText.text = metadata.description.html()
