@@ -14,6 +14,7 @@ import com.lagradost.cloudstream3.databinding.ProviderTestItemBinding
 import com.lagradost.cloudstream3.mvvm.getAllMessages
 import com.lagradost.cloudstream3.mvvm.getStackTracePretty
 import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.ui.settings.extensions.ProviderHealthTracker
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.NoStateAdapter
 import com.lagradost.cloudstream3.ui.ViewHolderState
@@ -119,6 +120,15 @@ class TestResultAdapter() :
                 durationText
             )
         }
+
+        val health = ProviderHealthTracker.getProviderAssessment(api.name, api.sourcePlugin)
+        binding.providerHealthStatus.text = context.getString(
+            R.string.provider_health_test_status,
+            ProviderHealthTracker.statusLabel(context, health.level)
+        )
+        binding.providerHealthStatus.setTextColor(
+            ProviderHealthTracker.statusColor(context, health.level)
+        )
 
         logButton.setOnClickListener {
             val builder: AlertDialog.Builder =
