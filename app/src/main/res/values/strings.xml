@@ -792,4 +792,15 @@
     </plurals>
     <string name="player_is_live">Live</string>
 
+
+    <string name="provider_health_optimal">Optimal</string>
+    <string name="provider_health_stable">Stable</string>
+    <string name="provider_health_broken">Repeated failures</string>
+    <string name="provider_health_test_passed">Test passed; playback not yet verified</string>
+    <string name="provider_health_retest">Mixed results — retest recommended</string>
+    <string name="provider_health_limited">Insufficient playback evidence</string>
+    <string name="provider_health_unknown">Not tested yet</string>
+    <string name="provider_health_no_provider">No active video provider found</string>
+    <string name="provider_health_playback_evidence">%1$d playback attempts</string>
+    <string name="provider_health_summary_many">%1$d providers: %2$d optimal, %3$d stable, %4$d repeated failures, %5$d need retest</string>
 </resources>
