@@ -340,7 +340,7 @@ class CS3IPlayer : IPlayer {
 
     private fun isTamilOrHindiDubAudioUrl(url: String): Boolean {
         val normalized = url.lowercase()
-        return Regex("""\\b(tamil|hindi)\\b""").containsMatchIn(normalized) ||
+        return Regex("""\b(tamil|hindi)\b""").containsMatchIn(normalized) ||
             Regex("""(?:^|[/_.?&=-])(tam|hin)(?:[-_.?&=]|$)""").containsMatchIn(normalized)
     }
 
