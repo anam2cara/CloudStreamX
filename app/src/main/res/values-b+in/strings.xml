@@ -758,4 +758,5 @@
     <string name="provider_health_no_provider">Provider video aktif tidak ditemukan</string>
     <string name="provider_health_playback_evidence">%1$d percobaan playback</string>
     <string name="provider_health_summary_many">%1$d provider: %2$d optimal, %3$d stabil, %4$d gagal berulang, %5$d perlu tes ulang</string>
+    <string name="provider_health_test_status">Kesehatan: %1$s</string>
 </resources>
