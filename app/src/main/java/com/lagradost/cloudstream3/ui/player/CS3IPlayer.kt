@@ -1633,6 +1633,7 @@ class CS3IPlayer : IPlayer {
 
                 override fun onRenderedFirstFrame() {
                     super.onRenderedFirstFrame()
+                    event(FirstFrameRenderedEvent())
                     onRenderFirst()
                     updatedTime(source = PlayerEventSource.Player)
                 }
