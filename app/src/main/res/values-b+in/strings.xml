@@ -755,6 +755,7 @@
     <string name="provider_health_retest">Hasil campuran — perlu tes ulang</string>
     <string name="provider_health_limited">Bukti playback belum cukup</string>
     <string name="provider_health_unknown">Belum diuji</string>
+    <string name="provider_health_not_installed">Belum dipasang; uji setelah instalasi</string>
     <string name="provider_health_no_provider">Provider video aktif tidak ditemukan</string>
     <string name="provider_health_playback_evidence">%1$d percobaan playback</string>
     <string name="provider_health_summary_many">%1$d provider: %2$d optimal, %3$d stabil, %4$d gagal berulang, %5$d perlu tes ulang</string>
