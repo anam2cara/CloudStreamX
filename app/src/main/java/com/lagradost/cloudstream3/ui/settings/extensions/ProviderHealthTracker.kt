@@ -92,11 +92,10 @@ object ProviderHealthTracker {
             result.log.forEach { append(it.message).append(' ') }
         }.lowercase(Locale.ROOT)
 
-        val networkFailure = listOf(
-            "unknownhost", "sockettimeout", "connectexception", "sslhandshake",
-            "timed out", "timeout", "failed to connect", "connection reset",
-            "network is unreachable", "unable to resolve host", "dns", "http 5"
-        ).any { diagnosticText.contains(it) }
+        val failureCategory = ProviderHealthRules.classifyTestFailure(
+            result.success,
+            diagnosticText
+        )
 
         val record = ProviderTestRecord(
             providerName = api.name.take(100),
@@ -105,11 +104,7 @@ object ProviderHealthTracker {
             completedAtMs = now,
             durationMs = result.durationMs.coerceAtLeast(0L),
             failedStage = result.failedStage?.take(40),
-            failureCategory = when {
-                result.success -> "success"
-                networkFailure -> "network_or_server"
-                else -> "provider"
-            }
+            failureCategory = failureCategory
         )
 
         val records = readTestRecords().toMutableList()
@@ -136,6 +131,8 @@ object ProviderHealthTracker {
         val playback = playbackHistory()
             .asSequence()
             .filter { it.providerName.equals(name, ignoreCase = true) }
+            // Keep playback evidence attached to the owning extension when names overlap.
+            .filter { it.sourcePlugin == pluginPath }
             .filter { it.finishedAtMs != null }
             .sortedByDescending { it.startedAtMs }
             .filter {
