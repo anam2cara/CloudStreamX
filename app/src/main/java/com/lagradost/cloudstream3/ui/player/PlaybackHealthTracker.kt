@@ -28,7 +28,9 @@ data class PlaybackHealthRecord(
     val bufferingDurationMs: Long = 0L,
     val finishedAtMs: Long? = null,
     val failureDomain: String? = null,
-    val failureMessage: String? = null
+    val failureMessage: String? = null,
+    /** Owning plugin file path, used to avoid mixing statistics between extensions. */
+    val sourcePlugin: String? = null
 )
 
 data class PlaybackSourceStats(
@@ -121,7 +123,8 @@ object PlaybackHealthTracker {
         serverName: String,
         linkName: String,
         quality: Int?,
-        linkType: String?
+        linkType: String?,
+        sourcePlugin: String? = null
     ): String {
         val key = storageKey()
         normalizeStaleRecords(key)
@@ -136,7 +139,8 @@ object PlaybackHealthTracker {
             linkName = cleanLabel(linkName, "Unknown link"),
             quality = quality,
             linkType = cleanLabel(linkType, "unknown"),
-            outcome = OUTCOME_IN_PROGRESS
+            outcome = OUTCOME_IN_PROGRESS,
+            sourcePlugin = sourcePlugin?.take(500)
         )
         activeAttempts[id] = ActiveAttempt(
             storageKey = key,
