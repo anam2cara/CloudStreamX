@@ -26,7 +26,8 @@ object ProviderHealthTracker {
         RETEST,
         LIMITED,
         UNKNOWN,
-        NO_PROVIDER
+        NO_PROVIDER,
+        NOT_INSTALLED
     }
 
     data class ProviderAssessment(
@@ -211,7 +212,13 @@ object ProviderHealthTracker {
     }
 
     @Synchronized
-    fun getExtensionAssessment(pluginPath: String?): ExtensionAssessment {
+    fun getExtensionAssessment(
+        pluginPath: String?,
+        isInstalled: Boolean = true
+    ): ExtensionAssessment {
+        if (!isInstalled) {
+            return ExtensionAssessment(Level.NOT_INSTALLED, emptyList())
+        }
         if (pluginPath.isNullOrBlank()) {
             return ExtensionAssessment(Level.UNKNOWN, emptyList())
         }
@@ -253,6 +260,7 @@ object ProviderHealthTracker {
             Level.LIMITED -> R.string.provider_health_limited
             Level.NO_PROVIDER -> R.string.provider_health_no_provider
             Level.UNKNOWN -> R.string.provider_health_unknown
+            Level.NOT_INSTALLED -> R.string.provider_health_not_installed
         }
     )
 
@@ -261,7 +269,7 @@ object ProviderHealthTracker {
             Level.OPTIMAL, Level.STABLE, Level.TEST_PASSED -> R.color.colorTestPass
             Level.BROKEN -> R.color.colorTestFail
             Level.RETEST -> R.color.colorTestWarning
-            Level.LIMITED, Level.UNKNOWN, Level.NO_PROVIDER -> android.R.color.darker_gray
+            Level.LIMITED, Level.UNKNOWN, Level.NO_PROVIDER, Level.NOT_INSTALLED -> android.R.color.darker_gray
         }
         return ContextCompat.getColor(context, color)
     }
