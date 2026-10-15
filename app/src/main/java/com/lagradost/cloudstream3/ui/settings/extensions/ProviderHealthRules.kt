@@ -52,7 +52,7 @@ internal object ProviderHealthRules {
             "captcha"
         )
 
-        return if (externalFailureSignals.any(text::contains)) {
+        return if (externalFailureSignals.any { signal -> text.contains(signal) }) {
             NETWORK_OR_SERVER
         } else {
             PROVIDER
