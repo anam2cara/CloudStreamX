@@ -759,4 +759,12 @@
     <string name="provider_health_playback_evidence">%1$d percobaan playback</string>
     <string name="provider_health_summary_many">%1$d provider: %2$d optimal, %3$d stabil, %4$d gagal berulang, %5$d perlu tes ulang</string>
     <string name="provider_health_test_status">Kesehatan: %1$s</string>
+    <string name="provider_test_duration">%1$.1f dtk</string>
+    <string name="provider_test_completed_in">Selesai dalam %1$s</string>
+    <string name="provider_test_failed_at_stage">%1$s · %2$s · %3$s</string>
+    <string name="provider_test_stage_homepage">Beranda</string>
+    <string name="provider_test_stage_search">Pencarian</string>
+    <string name="provider_test_stage_content">Memuat konten</string>
+    <string name="provider_test_stage_links">Mengambil tautan</string>
+    <string name="provider_test_stage_complete">Selesai</string>
 </resources>
