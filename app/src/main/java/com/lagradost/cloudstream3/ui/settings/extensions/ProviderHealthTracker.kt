@@ -58,26 +58,35 @@ object ProviderHealthTracker {
     private const val PLAYBACK_CACHE_MS = 1500L
 
     private var cachedTests: List<ProviderTestRecord>? = null
+    private var cachedTestsKey: String? = null
     private var cachedPlayback: List<PlaybackHealthRecord> = emptyList()
     private var cachedPlaybackAtMs = 0L
+    private var cachedPlaybackAccount: String? = null
 
     private fun storageKey(): String = "$currentAccount/$HISTORY_KEY"
 
     private fun readTestRecords(): List<ProviderTestRecord> {
-        cachedTests?.let { return it }
-        val records = getKey<Array<ProviderTestRecord>>(storageKey())?.toList() ?: emptyList()
+        val key = storageKey()
+        cachedTests?.takeIf { cachedTestsKey == key }?.let { return it }
+        val records = getKey<Array<ProviderTestRecord>>(key)?.toList() ?: emptyList()
         cachedTests = records
+        cachedTestsKey = key
         return records
     }
 
     private fun playbackHistory(): List<PlaybackHealthRecord> {
         val now = System.currentTimeMillis()
-        if (now - cachedPlaybackAtMs < PLAYBACK_CACHE_MS && cachedPlaybackAtMs != 0L) {
+        val accountKey = currentAccount.toString()
+        if (cachedPlaybackAccount == accountKey &&
+            now - cachedPlaybackAtMs < PLAYBACK_CACHE_MS &&
+            cachedPlaybackAtMs != 0L
+        ) {
             return cachedPlayback
         }
         return PlaybackHealthTracker.getHistory().also {
             cachedPlayback = it
             cachedPlaybackAtMs = now
+            cachedPlaybackAccount = accountKey
         }
     }
 
@@ -112,8 +121,10 @@ object ProviderHealthTracker {
         val bounded = records
             .filter { it.completedAtMs >= now - TEST_RECENCY_MS }
             .takeLast(MAX_TEST_RECORDS)
-        setKey(storageKey(), bounded.toTypedArray())
+        val key = storageKey()
+        setKey(key, bounded.toTypedArray())
         cachedTests = bounded
+        cachedTestsKey = key
     }
 
     @Synchronized
