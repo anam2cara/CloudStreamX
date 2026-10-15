@@ -1549,8 +1549,12 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun startPlaybackHealthAttempt(link: VideoLink) {
         val extractor = link.first
         val uri = link.second
-        val provider = viewModel.state.generatorState?.response?.apiName
+        val responseProviderName = viewModel.state.generatorState?.response?.apiName
+        val provider = responseProviderName
             ?.takeIf { it.isNotBlank() } ?: "Unknown provider"
+        val sourcePlugin = responseProviderName?.let {
+            getApiFromNameNull(it)?.sourcePlugin
+        }
         val sourceName = extractor?.source
             ?: extractor?.name
             ?: uri?.name
@@ -1562,7 +1566,8 @@ class GeneratorPlayer : FullScreenPlayer() {
             serverName = sourceName,
             linkName = linkName,
             quality = extractor?.quality,
-            linkType = extractor?.type?.name
+            linkType = extractor?.type?.name,
+            sourcePlugin = sourcePlugin
         )
     }
 
