@@ -14,6 +14,7 @@ import com.lagradost.cloudstream3.databinding.ProviderTestItemBinding
 import com.lagradost.cloudstream3.mvvm.getAllMessages
 import com.lagradost.cloudstream3.mvvm.getStackTracePretty
 import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.ui.settings.extensions.ProviderHealthTracker
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.NoStateAdapter
 import com.lagradost.cloudstream3.ui.ViewHolderState
@@ -94,7 +95,40 @@ class TestResultAdapter() :
                     (messages?.let { "\n\nError: $it" } ?: "") +
                     (stackTrace?.let { "\n\n$it" } ?: "")
 
-        failDescription.text = messages?.lastLine() ?: resultLog.lastLine()
+        val context = itemView.context
+        val durationText = context.getString(
+            R.string.provider_test_duration,
+            result.durationMs / 1000.0
+        )
+        val stageText = when (result.failedStage) {
+            "homepage" -> context.getString(R.string.provider_test_stage_homepage)
+            "search" -> context.getString(R.string.provider_test_stage_search)
+            "content" -> context.getString(R.string.provider_test_stage_content)
+            "links" -> context.getString(R.string.provider_test_stage_links)
+            "complete" -> context.getString(R.string.provider_test_stage_complete)
+            else -> result.failedStage ?: context.getString(R.string.error)
+        }
+        val failureText = messages?.lastLine() ?: resultLog.lastLine()
+            ?: context.getString(R.string.error)
+        failDescription.text = if (result.success) {
+            context.getString(R.string.provider_test_completed_in, durationText)
+        } else {
+            context.getString(
+                R.string.provider_test_failed_at_stage,
+                stageText,
+                failureText,
+                durationText
+            )
+        }
+
+        val health = ProviderHealthTracker.getProviderAssessment(api.name, api.sourcePlugin)
+        binding.providerHealthStatus.text = context.getString(
+            R.string.provider_health_test_status,
+            ProviderHealthTracker.statusLabel(context, health.level)
+        )
+        binding.providerHealthStatus.setTextColor(
+            ProviderHealthTracker.statusColor(context, health.level)
+        )
 
         logButton.setOnClickListener {
             val builder: AlertDialog.Builder =

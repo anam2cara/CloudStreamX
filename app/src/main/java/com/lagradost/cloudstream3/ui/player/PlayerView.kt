@@ -116,6 +116,11 @@ class PlayerView @JvmOverloads constructor(
         fun prevEpisode() {}
         fun playerPositionChanged(position: Long, duration: Long) {}
         fun playerStatusChanged() {}
+        /** Called when playback enters or leaves the buffering state. */
+        fun playerBufferingChanged(isBuffering: Boolean) {}
+        /** Called only after a real video frame is rendered, not merely when the player is READY. */
+        fun playerFirstFrameRendered() {}
+        fun playerVideoEnded() {}
         fun playerDimensionsLoaded(width: Int, height: Int) {}
         fun subtitlesChanged() {}
         fun embeddedSubtitlesFetched(subtitles: List<SubtitleData>) {}
@@ -751,6 +756,7 @@ class PlayerView @JvmOverloads constructor(
                 callbacks?.playerDimensionsLoaded(event.width, event.height)
             }
             is PlayerAttachedEvent -> playerUpdated(event.player)
+            is FirstFrameRenderedEvent -> callbacks?.playerFirstFrameRendered()
             is SubtitlesUpdatedEvent -> callbacks?.subtitlesChanged()
             is TimestampSkippedEvent -> callbacks?.onTimestampSkipped(event.timestamp)
             is TimestampInvokedEvent -> callbacks?.onTimestamp(event.timestamp)
@@ -765,6 +771,7 @@ class PlayerView @JvmOverloads constructor(
             is StatusEvent -> {
                 updateIsPlaying(wasPlaying = event.wasPlaying, isPlaying = event.isPlaying)
                 scheduleAutoHide()
+                callbacks?.playerBufferingChanged(event.isPlaying == CSPlayerLoading.IsBuffering)
                 callbacks?.playerStatusChanged()
             }
             is PositionEvent -> callbacks?.playerPositionChanged(
@@ -772,6 +779,7 @@ class PlayerView @JvmOverloads constructor(
                 duration = event.durationMs
             )
             is VideoEndedEvent -> {
+                callbacks?.playerVideoEnded()
                 // Only play next episode if autoplay is on (default).
                 val ctx = context
                 if (PreferenceManager.getDefaultSharedPreferences(ctx)

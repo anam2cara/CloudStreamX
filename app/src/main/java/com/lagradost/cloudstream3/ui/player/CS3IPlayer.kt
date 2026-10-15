@@ -331,6 +331,68 @@ class CS3IPlayer : IPlayer {
 
     private var currentSubtitles: SubtitleData? = null
 
+    private fun String?.isTamilOrHindiDubLanguage(): Boolean {
+        val value = this.orEmpty().lowercase()
+        val code = value.substringBefore('-').substringBefore('_')
+        return code in setOf("ta", "tam", "hi", "hin") ||
+            Regex("""\b(tamil|hindi)\b""").containsMatchIn(value)
+    }
+
+    private fun isTamilOrHindiDubAudioUrl(url: String): Boolean {
+        val normalized = url.lowercase()
+        return Regex("""\b(tamil|hindi)\b""").containsMatchIn(normalized) ||
+            Regex("""(?:^|[/_.?&=-])(tam|hin)(?:[-_.?&=]|$)""").containsMatchIn(normalized)
+    }
+
+    private fun Format.isTamilOrHindiDub(): Boolean {
+        val languageTag = language.orEmpty().lowercase()
+        val languageCode = languageTag.substringBefore('-').substringBefore('_')
+        val description = "$languageTag ${label.orEmpty().lowercase()}"
+        return languageCode in setOf("ta", "tam", "hi", "hin") ||
+            Regex("""\b(tamil|hindi)\b""").containsMatchIn(description) ||
+            Regex("""\b(ta|tam|hi|hin)[-_ ]?(dub|dubbed|audio|track)\b""")
+                .containsMatchIn(description)
+    }
+
+    /**
+     * If playback starts on a forbidden dub, switch to the first supported non-Tamil/Hindi
+     * track. If no alternative exists, disable audio rather than play the unwanted dub.
+     */
+    private fun enforceAllowedAudioTrack() {
+        val player = exoPlayer ?: return
+        val selector = player.trackSelector as? DefaultTrackSelector ?: return
+        val groups = player.currentTracks.groups.filter { it.type == TRACK_TYPE_AUDIO }
+        val selectedForbidden = groups.any { group ->
+            (0 until group.mediaTrackGroup.length).any { index ->
+                group.isTrackSelected(index) && group.getTrackFormat(index).isTamilOrHindiDub()
+            }
+        }
+        if (!selectedForbidden) return
+
+        val allowedTrack = groups.asSequence()
+            .filter { it.isSupported }
+            .flatMap { group ->
+                (0 until group.mediaTrackGroup.length).asSequence()
+                    .filter { index ->
+                        group.isTrackSupported(index) &&
+                            !group.getTrackFormat(index).isTamilOrHindiDub()
+                    }
+                    .map { index -> group.mediaTrackGroup to index }
+            }
+            .firstOrNull()
+
+        val builder = selector.buildUponParameters().clearOverridesOfType(TRACK_TYPE_AUDIO)
+        if (allowedTrack == null) {
+            selector.setParameters(builder.setTrackTypeDisabled(TRACK_TYPE_AUDIO, true).build())
+        } else {
+            selector.setParameters(
+                builder.setTrackTypeDisabled(TRACK_TYPE_AUDIO, false)
+                    .setOverrideForType(TrackSelectionOverride(allowedTrack.first, allowedTrack.second))
+                    .build()
+            )
+        }
+    }
+
     private fun List<Tracks.Group>.getTrack(id: String?): Pair<TrackGroup, Int>? {
         if (id == null) return null
         // This beast of an expression does:
@@ -380,6 +442,17 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
+        val requestedTrackIsForbidden = exoPlayer?.currentTracks?.groups
+            ?.filter { it.type == TRACK_TYPE_AUDIO }
+            ?.any { group ->
+                group.getFormats().any { (format, _) ->
+                    format.id == id && format.isTamilOrHindiDub()
+                }
+            } == true
+        if (trackLanguage.isTamilOrHindiDubLanguage() || requestedTrackIsForbidden) {
+            enforceAllowedAudioTrack()
+            return
+        }
         preferredAudioTrackLanguage = trackLanguage
         id?.let { trackId ->
             val trackFormatIndex = formatIndex ?: 0
@@ -469,13 +542,14 @@ class CS3IPlayer : IPlayer {
         var currentAudioTrack: AudioTrack? = null
         val audioTracks = allTrackGroups.filter { it.type == TRACK_TYPE_AUDIO }
             .flatMap { group ->
-                group.getFormats().map { (format, formatIndex) ->
-                    val audioTrack = format.toAudioTrack(formatIndex)
-                    if (group.isTrackSelected(formatIndex)) {
-                        currentAudioTrack = audioTrack
+                group.getFormats().filterNot { (format, _) -> format.isTamilOrHindiDub() }
+                    .map { (format, formatIndex) ->
+                        val audioTrack = format.toAudioTrack(formatIndex)
+                        if (group.isTrackSelected(formatIndex)) {
+                            currentAudioTrack = audioTrack
+                        }
+                        audioTrack
                     }
-                    audioTrack
-                }
             }
         val textTracks = allTrackGroups.filter { it.type == TRACK_TYPE_TEXT }
             .getFormats()
@@ -1483,6 +1557,7 @@ class CS3IPlayer : IPlayer {
                                     )
                                 }
 
+                        enforceAllowedAudioTrack()
                         event(EmbeddedSubtitlesFetchedEvent(tracks = exoPlayerReportedTracks))
                         event(TracksChangedEvent())
                         event(SubtitlesUpdatedEvent())
@@ -1633,6 +1708,7 @@ class CS3IPlayer : IPlayer {
 
                 override fun onRenderedFirstFrame() {
                     super.onRenderedFirstFrame()
+                    event(FirstFrameRenderedEvent())
                     onRenderFirst()
                     updatedTime(source = PlayerEventSource.Player)
                 }
@@ -1757,7 +1833,10 @@ class CS3IPlayer : IPlayer {
         audioTracks: List<AudioFile>,
         interceptor: Interceptor?,
     ): List<MediaSource> {
-        return audioTracks.mapNotNull { audio ->
+        return audioTracks.filterNot { audio ->
+            // AudioFile currently exposes only URL and headers, so use URL hints when present.
+            isTamilOrHindiDubAudioUrl(audio.url)
+        }.mapNotNull { audio ->
             try {
                 val mediaItem = getMediaItem(MimeTypes.AUDIO_UNKNOWN, audio.url)
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
