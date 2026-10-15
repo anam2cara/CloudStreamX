@@ -216,7 +216,8 @@ class PluginAdapter(
             null
         }
         val health = ProviderHealthTracker.getExtensionAssessment(
-            installedPluginPath.takeIf { item.isDownloaded }
+            installedPluginPath,
+            isInstalled = item.isDownloaded
         )
         binding.providerHealthStatus.isVisible = true
         binding.providerHealthStatus.text =
