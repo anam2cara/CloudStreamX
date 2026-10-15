@@ -310,17 +310,22 @@ object TestingUtils {
                             // Try up to three candidates. One broken title should not fail an otherwise
                             // usable provider when another candidate can be loaded.
                             var candidatePassed = false
+                            var lastCandidateFailedStage = "content"
                             for (searchResponse in searchResults.results.take(3)) {
                                 logger.log("Testing search result: ${searchResponse.url}")
                                 try {
                                     stage = "content"
                                     val loadResponse = testLoad(api, searchResponse, logger)
                                     val loadResult = loadResponse as? TestResultLoad
-                                        ?: continue
+                                    if (loadResult == null) {
+                                        lastCandidateFailedStage = "content"
+                                        continue
+                                    }
 
                                     if (loadResult.shouldLoadLinks) {
                                         stage = "links"
                                         if (!testLinkLoading(api, loadResult.extractorData, logger).success) {
+                                            lastCandidateFailedStage = "links"
                                             continue
                                         }
                                     } else {
@@ -332,6 +337,7 @@ object TestingUtils {
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Throwable) {
+                                    lastCandidateFailedStage = stage
                                     logger.warn(
                                         "Skipping candidate after $stage failure: ${e.message ?: e::class.simpleName}"
                                     )
@@ -343,7 +349,7 @@ object TestingUtils {
                                 logger.log("Provider ${api.name} passed diagnostic checks")
                                 true
                             } else {
-                                stage = "links"
+                                stage = lastCandidateFailedStage
                                 logger.error("No tested result passed content and link checks")
                                 false
                             }
