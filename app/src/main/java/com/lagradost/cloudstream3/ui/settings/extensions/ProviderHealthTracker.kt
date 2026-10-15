@@ -92,7 +92,7 @@ object ProviderHealthTracker {
             result.log.forEach { append(it.message).append(' ') }
         }.lowercase(Locale.ROOT)
 
-        val failureCategory = ProviderHealthRules.classifyTestFailure(
+        val classifiedFailureCategory = ProviderHealthRules.classifyTestFailure(
             result.success,
             diagnosticText
         )
@@ -104,7 +104,7 @@ object ProviderHealthTracker {
             completedAtMs = now,
             durationMs = result.durationMs.coerceAtLeast(0L),
             failedStage = result.failedStage?.take(40),
-            failureCategory = failureCategory
+            failureCategory = classifiedFailureCategory
         )
 
         val records = readTestRecords().toMutableList()
