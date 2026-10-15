@@ -154,7 +154,10 @@ object ProviderHealthTracker {
             .take(10)
             .toList()
 
-        val successful = playback.filter { it.startupTimeMs != null }
+        val successful = playback.filter {
+            it.startupTimeMs != null &&
+                it.outcome != PlaybackHealthTracker.OUTCOME_FAILED_AFTER_START
+        }
         val failedBeforeFrame = playback.filter {
             it.outcome == PlaybackHealthTracker.OUTCOME_FAILED_BEFORE_FIRST_FRAME
         }
@@ -167,7 +170,11 @@ object ProviderHealthTracker {
             ?.average()
             ?: 0.0
         val successRate = if (playback.isEmpty()) 0.0 else successful.size.toDouble() / playback.size
-        val sourceFailures = failedBeforeFrame.count { it.failureDomain == "stream_source" }
+        val sourceFailures = playback.count {
+            it.failureDomain == "stream_source" &&
+                (it.outcome == PlaybackHealthTracker.OUTCOME_FAILED_BEFORE_FIRST_FRAME ||
+                    it.outcome == PlaybackHealthTracker.OUTCOME_FAILED_AFTER_START)
+        }
 
         if (playback.size >= 3 && sourceFailures >= 3 && successRate < 0.5) {
             return ProviderAssessment(name, Level.BROKEN, playback.size, successful.size, averageStartup)
