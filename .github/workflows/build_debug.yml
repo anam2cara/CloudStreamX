@@ -2,9 +2,14 @@ name: Build Debug APK
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
+      - feat/playback-health-provider-test
+      - a36-android16-optimization
 
 permissions:
   contents: read
@@ -28,6 +33,9 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
+
+      - name: Run unit tests
+        run: ./gradlew testPrereleaseDebugUnitTest
 
       - name: Build Debug APK
         run: ./gradlew assemblePrereleaseDebug

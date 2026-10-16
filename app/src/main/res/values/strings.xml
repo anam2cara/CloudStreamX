@@ -384,7 +384,15 @@
     <string name="category_providers">Providers</string>
     <string name="category_provider_test">Provider test</string>
     <string name="test_extensions">Test all Extensions</string>
-    <string name="test_extensions_summary">This Test is meant for developers only and does not verifies or denies working of any extension.</string>
+    <string name="test_extensions_summary">Diagnostics checks homepage, search, content loading, and link extraction. It does not play video or measure startup time or buffering.</string>
+    <string name="provider_test_duration">%1$.1f s</string>
+    <string name="provider_test_completed_in">Completed in %1$s</string>
+    <string name="provider_test_failed_at_stage">%1$s · %2$s · %3$s</string>
+    <string name="provider_test_stage_homepage">Homepage</string>
+    <string name="provider_test_stage_search">Search</string>
+    <string name="provider_test_stage_content">Load content</string>
+    <string name="provider_test_stage_links">Extract links</string>
+    <string name="provider_test_stage_complete">Complete</string>
     <string name="category_ui">Layout</string>
     <string name="automatic">Auto</string>
     <string name="tv_layout">TV layout</string>
@@ -784,4 +792,17 @@
     </plurals>
     <string name="player_is_live">Live</string>
 
+
+    <string name="provider_health_optimal">Optimal</string>
+    <string name="provider_health_stable">Stable</string>
+    <string name="provider_health_broken">Repeated failures</string>
+    <string name="provider_health_test_passed">Test passed; playback not yet verified</string>
+    <string name="provider_health_retest">Mixed results — retest recommended</string>
+    <string name="provider_health_limited">Insufficient playback evidence</string>
+    <string name="provider_health_unknown">Not tested yet</string>
+    <string name="provider_health_not_installed">Not installed; test after installing</string>
+    <string name="provider_health_no_provider">No active video provider found</string>
+    <string name="provider_health_playback_evidence">%1$d playback attempts</string>
+    <string name="provider_health_summary_many">%1$d providers: %2$d optimal, %3$d stable, %4$d repeated failures, %5$d need retest</string>
+    <string name="provider_health_test_status">Health: %1$s</string>
 </resources>

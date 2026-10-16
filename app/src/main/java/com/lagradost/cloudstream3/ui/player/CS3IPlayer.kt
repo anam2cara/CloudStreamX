@@ -90,9 +90,6 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.player.CustomDecoder.Companion.fixSubtitleAlignment
 import com.lagradost.cloudstream3.ui.player.live.LiveHelper
 import com.lagradost.cloudstream3.ui.player.live.PREFERRED_LIVE_OFFSET
-import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
-import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
-import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.ui.subtitles.SaveCaptionStyle
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment.Companion.applyStyle
 import com.lagradost.cloudstream3.utils.AppContextUtils.isUsingMobileData
@@ -331,6 +328,68 @@ class CS3IPlayer : IPlayer {
 
     private var currentSubtitles: SubtitleData? = null
 
+    private fun String?.isTamilOrHindiDubLanguage(): Boolean {
+        val value = this.orEmpty().lowercase()
+        val code = value.substringBefore('-').substringBefore('_')
+        return code in setOf("ta", "tam", "hi", "hin") ||
+            Regex("""\b(tamil|hindi)\b""").containsMatchIn(value)
+    }
+
+    private fun isTamilOrHindiDubAudioUrl(url: String): Boolean {
+        val normalized = url.lowercase()
+        return Regex("""\b(tamil|hindi)\b""").containsMatchIn(normalized) ||
+            Regex("""(?:^|[/_.?&=-])(tam|hin)(?:[-_.?&=]|$)""").containsMatchIn(normalized)
+    }
+
+    private fun Format.isTamilOrHindiDub(): Boolean {
+        val languageTag = language.orEmpty().lowercase()
+        val languageCode = languageTag.substringBefore('-').substringBefore('_')
+        val description = "$languageTag ${label.orEmpty().lowercase()}"
+        return languageCode in setOf("ta", "tam", "hi", "hin") ||
+            Regex("""\b(tamil|hindi)\b""").containsMatchIn(description) ||
+            Regex("""\b(ta|tam|hi|hin)[-_ ]?(dub|dubbed|audio|track)\b""")
+                .containsMatchIn(description)
+    }
+
+    /**
+     * If playback starts on a forbidden dub, switch to the first supported non-Tamil/Hindi
+     * track. If no alternative exists, disable audio rather than play the unwanted dub.
+     */
+    private fun enforceAllowedAudioTrack() {
+        val player = exoPlayer ?: return
+        val selector = player.trackSelector as? DefaultTrackSelector ?: return
+        val groups = player.currentTracks.groups.filter { it.type == TRACK_TYPE_AUDIO }
+        val selectedForbidden = groups.any { group ->
+            (0 until group.mediaTrackGroup.length).any { index ->
+                group.isTrackSelected(index) && group.getTrackFormat(index).isTamilOrHindiDub()
+            }
+        }
+        if (!selectedForbidden) return
+
+        val allowedTrack = groups.asSequence()
+            .filter { it.isSupported }
+            .flatMap { group ->
+                (0 until group.mediaTrackGroup.length).asSequence()
+                    .filter { index ->
+                        group.isTrackSupported(index) &&
+                            !group.getTrackFormat(index).isTamilOrHindiDub()
+                    }
+                    .map { index -> group.mediaTrackGroup to index }
+            }
+            .firstOrNull()
+
+        val builder = selector.buildUponParameters().clearOverridesOfType(TRACK_TYPE_AUDIO)
+        if (allowedTrack == null) {
+            selector.setParameters(builder.setTrackTypeDisabled(TRACK_TYPE_AUDIO, true).build())
+        } else {
+            selector.setParameters(
+                builder.setTrackTypeDisabled(TRACK_TYPE_AUDIO, false)
+                    .setOverrideForType(TrackSelectionOverride(allowedTrack.first, allowedTrack.second))
+                    .build()
+            )
+        }
+    }
+
     private fun List<Tracks.Group>.getTrack(id: String?): Pair<TrackGroup, Int>? {
         if (id == null) return null
         // This beast of an expression does:
@@ -380,6 +439,17 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
+        val requestedTrackIsForbidden = exoPlayer?.currentTracks?.groups
+            ?.filter { it.type == TRACK_TYPE_AUDIO }
+            ?.any { group ->
+                group.getFormats().any { (format, _) ->
+                    format.id == id && format.isTamilOrHindiDub()
+                }
+            } == true
+        if (trackLanguage.isTamilOrHindiDubLanguage() || requestedTrackIsForbidden) {
+            enforceAllowedAudioTrack()
+            return
+        }
         preferredAudioTrackLanguage = trackLanguage
         id?.let { trackId ->
             val trackFormatIndex = formatIndex ?: 0
@@ -469,13 +539,14 @@ class CS3IPlayer : IPlayer {
         var currentAudioTrack: AudioTrack? = null
         val audioTracks = allTrackGroups.filter { it.type == TRACK_TYPE_AUDIO }
             .flatMap { group ->
-                group.getFormats().map { (format, formatIndex) ->
-                    val audioTrack = format.toAudioTrack(formatIndex)
-                    if (group.isTrackSelected(formatIndex)) {
-                        currentAudioTrack = audioTrack
+                group.getFormats().filterNot { (format, _) -> format.isTamilOrHindiDub() }
+                    .map { (format, formatIndex) ->
+                        val audioTrack = format.toAudioTrack(formatIndex)
+                        if (group.isTrackSelected(formatIndex)) {
+                            currentAudioTrack = audioTrack
+                        }
+                        audioTrack
                     }
-                    audioTrack
-                }
             }
         val textTracks = allTrackGroups.filter { it.type == TRACK_TYPE_TEXT }
             .getFormats()
@@ -616,7 +687,8 @@ class CS3IPlayer : IPlayer {
             stop()
             release()
         }
-        //simpleCache?.release()
+        // The shared SimpleCache is intentionally retained between player sessions; its
+        // LeastRecentlyUsedCacheEvictor enforces the fixed on-disk limit.
 
         exoPlayer = null
         event(PlayerAttachedEvent(null))
@@ -660,6 +732,8 @@ class CS3IPlayer : IPlayer {
 
     companion object {
         private const val CRONET_TIMEOUT_MS = 15_000
+        private const val EXOPLAYER_DISK_CACHE_BYTES = 128L * 1024L * 1024L
+        private const val CRONET_DISK_CACHE_BYTES = 16L * 1024L * 1024L
 
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
@@ -668,6 +742,9 @@ class CS3IPlayer : IPlayer {
          * 3. Disk usage, as we simply use the same folder
          * */
         private var cronetEngine: CronetEngine? = null
+        private val cronetExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "CloudStream-Cronet").apply { isDaemon = true }
+        }
 
         /**
          * How many active sessions we have.
@@ -773,7 +850,7 @@ class CS3IPlayer : IPlayer {
                     .enableQuic(true)
                     .setStoragePath(cacheDirectory.absolutePath)
                     .setLibraryLoader(null)
-                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
+                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, CRONET_DISK_CACHE_BYTES)
                     .build().also { buildEngine ->
                         Log.d(
                             TAG,
@@ -803,7 +880,7 @@ class CS3IPlayer : IPlayer {
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetExecutor)
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
@@ -845,7 +922,10 @@ class CS3IPlayer : IPlayer {
                     File(
                         context.cacheDir, "exoplayer"
                     ).also { deleteFileOnExit(it) }, // Ensures always fresh file
-                    LeastRecentlyUsedCacheEvictor(cacheSize),
+                    LeastRecentlyUsedCacheEvictor(
+                        if (cacheSize > 0L) minOf(cacheSize, EXOPLAYER_DISK_CACHE_BYTES)
+                        else EXOPLAYER_DISK_CACHE_BYTES
+                    ),
                     databaseProvider
                 )
             } catch (e: Exception) {
@@ -1103,11 +1183,10 @@ class CS3IPlayer : IPlayer {
                     )
                     val (isSoftwareDecodingEnabled, isSoftwareDecodingPreferred) = when (current) {
                         0 -> true to false // HW+SW, aka on but prefer hw
-                        2 -> true to true // SW+HW, aka on but prefer sw
+                        2 -> true to false // Legacy SW+HW setting: migrate to hardware-first
                         1 -> false to false // HW, aka off
                         // -1 = automatic
-                        // We do not want tv to have software decoding, because of crashes
-                        else -> isLayout(PHONE or EMULATOR) to false
+                                                else -> true to false
                     }
 
                     val factory = if (isSoftwareDecodingEnabled) {
@@ -1227,11 +1306,9 @@ class CS3IPlayer : IPlayer {
                 .setLoadControl(
                     DefaultLoadControl.Builder()
                         .setTargetBufferBytes(
-                            if (cacheSize <= 0) {
-                                DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
-                            } else {
-                                if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
-                            }
+                            // Keep playback buffering independent from the disk-cache limit.
+                            // A large cache must never silently turn into a large RAM buffer.
+                            DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
                         )
                         .setBackBuffer(
                             30000,
@@ -1483,6 +1560,7 @@ class CS3IPlayer : IPlayer {
                                     )
                                 }
 
+                        enforceAllowedAudioTrack()
                         event(EmbeddedSubtitlesFetchedEvent(tracks = exoPlayerReportedTracks))
                         event(TracksChangedEvent())
                         event(SubtitlesUpdatedEvent())
@@ -1633,6 +1711,7 @@ class CS3IPlayer : IPlayer {
 
                 override fun onRenderedFirstFrame() {
                     super.onRenderedFirstFrame()
+                    event(FirstFrameRenderedEvent())
                     onRenderFirst()
                     updatedTime(source = PlayerEventSource.Player)
                 }
@@ -1757,7 +1836,10 @@ class CS3IPlayer : IPlayer {
         audioTracks: List<AudioFile>,
         interceptor: Interceptor?,
     ): List<MediaSource> {
-        return audioTracks.mapNotNull { audio ->
+        return audioTracks.filterNot { audio ->
+            // AudioFile currently exposes only URL and headers, so use URL hints when present.
+            isTamilOrHindiDubAudioUrl(audio.url)
+        }.mapNotNull { audio ->
             try {
                 val mediaItem = getMediaItem(MimeTypes.AUDIO_UNKNOWN, audio.url)
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)

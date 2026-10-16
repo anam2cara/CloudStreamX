@@ -203,6 +203,29 @@ class PluginAdapter(
             ) else txt(name)
         )
 
+        val installedPluginPath = if (item.isDownloaded) {
+            (PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList())
+                .firstOrNull {
+                    it.filePath == metadata.url || it.url == metadata.url
+                }
+                ?.filePath
+                ?: (PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList())
+                    .firstOrNull { it.internalName.equals(metadata.internalName, ignoreCase = true) }
+                    ?.filePath
+        } else {
+            null
+        }
+        val health = ProviderHealthTracker.getExtensionAssessment(
+            installedPluginPath,
+            isInstalled = item.isDownloaded
+        )
+        binding.providerHealthStatus.isVisible = true
+        binding.providerHealthStatus.text =
+            ProviderHealthTracker.formatExtensionSummary(itemView.context, health)
+        binding.providerHealthStatus.setTextColor(
+            ProviderHealthTracker.statusColor(itemView.context, health.level)
+        )
+
         binding.subText.isGone = metadata.description.isNullOrBlank()
         binding.subText.text = metadata.description.html()
     }

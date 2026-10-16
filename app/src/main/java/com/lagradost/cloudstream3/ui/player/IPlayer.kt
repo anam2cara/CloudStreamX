@@ -102,6 +102,11 @@ data class StatusEvent(
     override val source: PlayerEventSource = PlayerEventSource.Player
 ) : PlayerEvent()
 
+/** Emitted only when Media3 reports that a video frame reached the output surface. */
+data class FirstFrameRenderedEvent(
+    override val source: PlayerEventSource = PlayerEventSource.Player
+) : PlayerEvent()
+
 /** Event when tracks are changed, used for UI changes */
 data class TracksChangedEvent(
     override val source: PlayerEventSource = PlayerEventSource.Player
