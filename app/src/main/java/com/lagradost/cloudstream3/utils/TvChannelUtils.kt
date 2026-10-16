@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.net.toUri
 import androidx.tvprovider.media.tv.Channel
@@ -22,6 +23,12 @@ import java.net.URLEncoder
 const val PROGRAM_ID_LIST_KEY = "persistent_program_ids"
 
 object TvChannelUtils {
+
+    private fun Context.supportsTvProvider(): Boolean {
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+               packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_TV)
+    }
+
     fun Context.saveProgramId(programId: Long) {
         val existing: List<Long> = getKey(PROGRAM_ID_LIST_KEY) ?: emptyList()
         val updated = (existing + programId).distinct()
@@ -38,6 +45,7 @@ object TvChannelUtils {
 
 
     fun getChannelId(context: Context, channelName: String): Long? {
+        if (!context.supportsTvProvider()) return null
         return try {
             context.contentResolver.query(
                 TvContractCompat.Channels.CONTENT_URI,
@@ -69,6 +77,7 @@ object TvChannelUtils {
     /** Insert programs into a channel */
     @SuppressLint("RestrictedApi")
     fun addPrograms(context: Context, channelId: Long, items: List<SearchResponse>) {
+        if (!context.supportsTvProvider()) return
         for (item in items) {
             try {
                 val nameBase64 = base64Encode(item.apiName.toByteArray(Charsets.UTF_8))
@@ -116,6 +125,7 @@ object TvChannelUtils {
     }
 
     fun deleteStoredPrograms(context: Context) {
+        if (!context.supportsTvProvider()) return
         val programIds = context.getStoredProgramIds()
 
         for (id in programIds) {
@@ -136,6 +146,7 @@ object TvChannelUtils {
     }
 
     fun createTvChannel(context: Context) {
+        if (!context.supportsTvProvider()) return
         val componentName = ComponentName(context, MainActivity::class.java)
         val iconUri = "android.resource://${context.packageName}/mipmap/ic_launcher".toUri()
         val inputId = TvContractCompat.buildInputId(componentName)
@@ -149,10 +160,16 @@ object TvChannelUtils {
             .setInputId(inputId)
             .build()
 
-        val channelUri = context.contentResolver.insert(
-            TvContractCompat.Channels.CONTENT_URI,
-            channel.toContentValues()
-        )
+        // [SUPPRESS] TV provider tidak tersedia di device non-TV
+        val channelUri = try {
+            context.contentResolver.insert(
+                TvContractCompat.Channels.CONTENT_URI,
+                channel.toContentValues()
+            )
+        } catch (e: IllegalArgumentException) {
+            // Provider android.media.tv tidak ada - normal untuk non-TV device
+            null
+        }
 
         channelUri?.let {
             val channelId = ContentUris.parseId(it)

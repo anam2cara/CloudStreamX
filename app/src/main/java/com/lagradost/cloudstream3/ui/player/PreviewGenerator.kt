@@ -207,13 +207,29 @@ class PreviewGenerator : IPreviewGenerator {
         when (link.type) {
             ExtractorLinkType.M3U8 -> {
                 currentGenerator = M3u8PreviewGenerator(params).apply {
-                    load(url = link.url, headers = link.getAllHeaders())
+                    load(
+    url = link.url,
+    headers = buildMap {
+        if (link.referer.isNotBlank()) {
+            put("Referer", link.referer)
+        }
+        putAll(link.headers)
+    }
+)
                 }
             }
 
             ExtractorLinkType.VIDEO -> {
                 currentGenerator = Mp4PreviewGenerator(params).apply {
-                    load(url = link.url, headers = link.getAllHeaders())
+                    load(
+    url = link.url,
+    headers = buildMap {
+        if (link.referer.isNotBlank()) {
+            put("Referer", link.referer)
+        }
+        putAll(link.headers)
+    }
+)
                 }
             }
 

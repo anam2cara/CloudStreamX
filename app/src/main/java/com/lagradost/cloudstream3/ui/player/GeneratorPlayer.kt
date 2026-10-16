@@ -175,6 +175,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     private lateinit var sync: SyncViewModel
 
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
+    private var playbackHealthAttemptId: String? = null
     private var currentSelectedSubtitles: SubtitleData? = null
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
@@ -494,6 +495,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun loadLink(link: VideoLink?, sameEpisode: Boolean) {
         if (link == null) return
+        finishPlaybackHealthAttempt(PlaybackHealthTracker.OUTCOME_SOURCE_SWITCHED)
+        startPlaybackHealthAttempt(link)
         isPlayerActive.set(true)
         // manage UI
         binding?.playerLoadingOverlay?.isVisible = false
@@ -1530,7 +1533,51 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
+    override fun playerFirstFrameRendered() {
+        playbackHealthAttemptId?.let { PlaybackHealthTracker.markFirstFrame(it) }
+    }
+
+    override fun playerBufferingChanged(isBuffering: Boolean) {
+        playbackHealthAttemptId?.let { PlaybackHealthTracker.setBuffering(it, isBuffering) }
+    }
+
+    override fun playerVideoEnded() {
+        finishPlaybackHealthAttempt(PlaybackHealthTracker.OUTCOME_COMPLETED)
+    }
+
+    private fun startPlaybackHealthAttempt(link: VideoLink) {
+        val extractor = link.first
+        val uri = link.second
+        val responseProviderName = viewModel.state.generatorState?.response?.apiName
+        val provider = responseProviderName
+            ?.takeIf { it.isNotBlank() } ?: "Unknown provider"
+        val sourcePlugin = responseProviderName?.let {
+            getApiFromNameNull(it)?.sourcePlugin
+        }
+        val sourceName = extractor?.source
+            ?: extractor?.name
+            ?: uri?.name
+            ?: "Unknown source"
+        val linkName = extractor?.name ?: uri?.name ?: "Unknown link"
+
+        playbackHealthAttemptId = PlaybackHealthTracker.startAttempt(
+            providerName = provider,
+            serverName = sourceName,
+            linkName = linkName,
+            quality = extractor?.quality,
+            linkType = extractor?.type?.name,
+            sourcePlugin = sourcePlugin
+        )
+    }
+
+    private fun finishPlaybackHealthAttempt(outcome: String, error: Throwable? = null) {
+        val attemptId = playbackHealthAttemptId ?: return
+        PlaybackHealthTracker.finishAttempt(attemptId, outcome, error)
+        playbackHealthAttemptId = null
+    }
+
     override fun playerError(exception: Throwable) {
+        finishPlaybackHealthAttempt(PlaybackHealthTracker.OUTCOME_STOPPED, exception)
         val currentUrl =
             currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
         val headers = currentSelectedLink?.first?.headers?.toString() ?: "none"
@@ -1662,6 +1709,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun onDestroy() {
+        finishPlaybackHealthAttempt(PlaybackHealthTracker.OUTCOME_INTERRUPTED)
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
         super.onDestroy()
@@ -2154,6 +2202,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     @MainThread
     fun releasePlayer() {
+        finishPlaybackHealthAttempt(PlaybackHealthTracker.OUTCOME_STOPPED)
         player.release()
         currentSelectedSubtitles = null
         currentSelectedLink = null
@@ -2164,6 +2213,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     fun exitPlayer() {
+        finishPlaybackHealthAttempt(PlaybackHealthTracker.OUTCOME_STOPPED)
         playerHostView?.exitFullscreen()
         player.release()
         activity?.popCurrentPage()

@@ -156,7 +156,12 @@ class SettingsUpdates : BasePreferenceFragmentCompat() {
             val logList = mutableListOf<String>()
             try {
                 // https://developer.android.com/studio/command-line/logcat
-                val process = Runtime.getRuntime().exec("logcat -d")
+                val pid = android.os.Process.myPid()
+                val process = Runtime.getRuntime().exec(arrayOf(
+                    "logcat",
+                    "--pid=$pid",
+                    "-d"
+                ))
                 val bufferedReader = BufferedReader(InputStreamReader(process.inputStream))
                 bufferedReader.lineSequence().forEach { logList.add(it) }
             } catch (e: Exception) {
@@ -298,3 +303,5 @@ class SettingsUpdates : BasePreferenceFragmentCompat() {
         } ?: emptyList()
     }
 }
+
+

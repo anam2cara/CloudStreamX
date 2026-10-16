@@ -953,7 +953,8 @@
                                 android:descendantFocusability="afterDescendants"
                                 android:paddingBottom="100dp"
                                 app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
-                                tools:listitem="@layout/result_episode" />
+                                tools:listitem="@layout/result_episode"
+                                   android:nestedScrollingEnabled="false" />
                         </LinearLayout>
                     </LinearLayout>
 
@@ -984,3 +985,4 @@
     </androidx.cardview.widget.CardView>-->
 
 </FrameLayout>
+
