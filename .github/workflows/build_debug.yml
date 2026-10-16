@@ -9,6 +9,7 @@ on:
     branches:
       - main
       - feat/playback-health-provider-test
+      - a36-android16-optimization
 
 permissions:
   contents: read
