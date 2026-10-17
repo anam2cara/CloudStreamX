@@ -323,13 +323,14 @@ object BackupUtils {
     }
 
     /**
-     * Automatic callers use no passphrase and therefore intentionally exclude credentials.
-     * Manual backups should use [backupPrompt] so credentials are included only inside AES-GCM.
+     * All new backups are encrypted. Automatic callers reuse a passphrase protected by
+     * Android Keystore; users must create or restore one encrypted backup first.
      */
     fun backup(context: Context?, passphrase: CharArray? = null) = ioSafe {
         if (context == null) return@ioSafe
         var fileStream: OutputStream? = null
         var printStream: PrintWriter? = null
+        var effectivePassphrase: CharArray? = null
 
         try {
             if (!context.checkWrite()) {
@@ -338,7 +339,7 @@ object BackupUtils {
                 return@ioSafe
             }
 
-            val effectivePassphrase = passphrase ?: BackupPassphraseStore.load(context)
+            effectivePassphrase = passphrase ?: BackupPassphraseStore.load(context)
             if (effectivePassphrase == null) {
                 showToast(R.string.backup_passphrase_required, Toast.LENGTH_LONG)
                 return@ioSafe
@@ -368,7 +369,7 @@ object BackupUtils {
                 logError(nested)
             }
         } finally {
-            passphrase?.fill('\u0000')
+            effectivePassphrase?.fill('\u0000')
             printStream?.closeQuietly()
             fileStream?.closeQuietly()
         }
