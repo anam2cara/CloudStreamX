@@ -74,21 +74,27 @@ abstract class AccountManager {
             SubtitleRepo(subSourceApi)
         )
 
-        fun updateAccountIds() {
+        fun refreshCachedAccounts() {
+            val accounts = mutableMapOf<String, Array<AuthData>>()
             val ids = mutableMapOf<String, Int>()
             for (api in allApis) {
-                ids.put(
-                    api.idPrefix,
-                    getKey<Int>(
-                        ACCOUNT_IDS,
-                        "${api.idPrefix}/${DataStoreHelper.currentAccount}",
-                        NONE_ID
-                    ) ?: NONE_ID
-                )
+                accounts[api.idPrefix] = accounts(api.idPrefix)
+                ids[api.idPrefix] = getKey<Int>(
+                    ACCOUNT_IDS,
+                    "${api.idPrefix}/${DataStoreHelper.currentAccount}",
+                    NONE_ID
+                ) ?: NONE_ID
+            }
+            synchronized(cachedAccounts) {
+                cachedAccounts = accounts
             }
             synchronized(cachedAccountIds) {
                 cachedAccountIds = ids
             }
+        }
+
+        fun updateAccountIds() {
+            refreshCachedAccounts()
         }
 
         init {
