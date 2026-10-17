@@ -809,13 +809,16 @@ object PluginManager {
             (getPluginsLocal() + getPluginsOnline()).filter { it.filePath == file.absolutePath }
 
         return try {
-            if (File(file.absolutePath).delete()) {
+            // Missing plugin files must not leave stale installation metadata behind.
+            // This is especially important when reconciling a restored plugin snapshot.
+            val deleted = !file.exists() || file.delete()
+            if (deleted) {
                 unloadPlugin(file.absolutePath)
                 list.forEach { deletePluginData(it) }
-                return true
             }
-            false
+            deleted
         } catch (e: Exception) {
+            logError(e)
             false
         }
     }
