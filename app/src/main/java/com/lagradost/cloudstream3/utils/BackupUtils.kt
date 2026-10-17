@@ -247,6 +247,17 @@ object BackupUtils {
     ): Triple<Int, Int, Int> {
         val localCount = backupFile.plugins.count { it.local }
         val online = backupFile.plugins.filterNot { it.local }
+
+        // Version 2+ contains an authoritative online-plugin manifest. Remove online
+        // plugins that are not part of the snapshot so restore does not silently
+        // merge stale plugins from the current installation.
+        if (backupFile.version >= BACKUP_FORMAT_VERSION) {
+            val expected = online.map { it.internalName to it.pluginUrl }.toSet()
+            PluginManager.getPluginsOnline()
+                .filter { (it.internalName to it.url) !in expected }
+                .forEach { PluginManager.deletePlugin(java.io.File(it.filePath)) }
+        }
+
         if (online.isEmpty()) return Triple(0, 0, localCount)
 
         val repositories = (
