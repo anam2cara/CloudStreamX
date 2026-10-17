@@ -75,10 +75,10 @@ abstract class AccountManager {
         )
 
         fun refreshCachedAccounts() {
-            val accounts = mutableMapOf<String, Array<AuthData>>()
+            val refreshedAccounts = mutableMapOf<String, Array<AuthData>>()
             val ids = mutableMapOf<String, Int>()
             for (api in allApis) {
-                accounts[api.idPrefix] = accounts(api.idPrefix)
+                refreshedAccounts[api.idPrefix] = accounts(api.idPrefix)
                 ids[api.idPrefix] = getKey<Int>(
                     ACCOUNT_IDS,
                     "${api.idPrefix}/${DataStoreHelper.currentAccount}",
@@ -86,7 +86,7 @@ abstract class AccountManager {
                 ) ?: NONE_ID
             }
             synchronized(cachedAccounts) {
-                cachedAccounts = accounts
+                cachedAccounts = refreshedAccounts
             }
             synchronized(cachedAccountIds) {
                 cachedAccountIds = ids
