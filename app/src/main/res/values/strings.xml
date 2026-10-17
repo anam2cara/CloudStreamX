@@ -179,6 +179,13 @@
     <string name="backup_success">Data stored</string>
     <string name="backup_failed">Storage permissions missing. Please try again.</string>
     <string name="backup_failed_error_format">Error backing up %s</string>
+    <string name="backup_passphrase_title">Protect backup</string>
+    <string name="backup_passphrase_message">Enter a passphrase of at least 8 characters. Authentication data is only included in encrypted manual backups.</string>
+    <string name="backup_passphrase_hint">Backup passphrase</string>
+    <string name="backup_passphrase_too_short">Passphrase must contain at least 8 characters.</string>
+    <string name="restore_passphrase_title">Unlock backup</string>
+    <string name="restore_passphrase_failed">Could not decrypt this backup. Check the passphrase or file integrity.</string>
+    <string name="restore_success_details">Backup restored. Plugins restored: %1$d; failed: %2$d; local plugins not restorable: %3$d.</string>
     <string name="search">Search</string>
     <string name="library">Library</string>
     <string name="category_account">Accounts and Security</string>
