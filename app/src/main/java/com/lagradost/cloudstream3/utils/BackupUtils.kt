@@ -338,16 +338,19 @@ object BackupUtils {
                 return@ioSafe
             }
 
-            val encrypted = passphrase != null
+            val effectivePassphrase = passphrase ?: BackupPassphraseStore.load(context)
+            if (effectivePassphrase == null) {
+                showToast(R.string.backup_passphrase_required, Toast.LENGTH_LONG)
+                return@ioSafe
+            }
             val date = SimpleDateFormat("yyyy_MM_dd_HH_mm", Locale.getDefault())
                 .format(Date(currentTimeMillis()))
             val displayName = "CS3_Backup_${date}"
-            val backupFile = getBackup(context, includeSensitive = encrypted)
-            val text = if (encrypted) {
-                BackupCrypto.encrypt(backupFile.toJson(), passphrase).toJson()
-            } else {
-                backupFile.toJson()
-            }
+            val backupFile = getBackup(context, includeSensitive = true)
+            val text = BackupCrypto.encrypt(
+                backupFile.toJson(),
+                effectivePassphrase,
+            ).toJson()
             val stream = setupBackupStream(context, displayName)
 
             fileStream = stream.openNew()
@@ -388,6 +391,7 @@ object BackupUtils {
                     showToast(R.string.backup_passphrase_too_short, Toast.LENGTH_LONG)
                     passphrase.fill('\u0000')
                 } else {
+                    BackupPassphraseStore.save(this, passphrase)
                     backup(this, passphrase)
                 }
             }
@@ -479,6 +483,7 @@ object BackupUtils {
                             backupFile = restoredValue,
                             secureContainer = true,
                         )
+                        BackupPassphraseStore.save(this@restoreEncryptedPrompt, passphrase)
                         showRestoreResult(result)
                     } catch (e: Exception) {
                         logError(e)
