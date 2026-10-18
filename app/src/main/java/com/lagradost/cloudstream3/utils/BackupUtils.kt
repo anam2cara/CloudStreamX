@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.utils
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.text.InputType
 import android.widget.EditText
@@ -48,6 +49,7 @@ import com.lagradost.safefile.SafeFile
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.internal.closeQuietly
+import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.io.PrintWriter
@@ -57,7 +59,8 @@ import java.util.Date
 import java.util.Locale
 
 object BackupUtils {
-    private const val BACKUP_FORMAT_VERSION = 2
+    private const val BACKUP_FORMAT_VERSION = 3
+    private const val BACKUP_PASSPHRASE_PREFS = "cloudstreamx_secure_backup"
 
     private val sensitiveKeys = listOf(
         AccountManager.ACCOUNT_TOKEN,
@@ -134,6 +137,8 @@ object BackupUtils {
         val containsSensitiveData: Boolean = false,
         @JsonProperty("plugins") @SerialName("plugins")
         val plugins: List<BackupPlugin> = emptyList(),
+        @JsonProperty("namedPreferences") @SerialName("namedPreferences")
+        val namedPreferences: Map<String, BackupVars> = emptyMap(),
     )
 
     data class RestoreResult(
@@ -144,6 +149,115 @@ object BackupUtils {
     )
 
     @Suppress("UNCHECKED_CAST")
+    private fun vars(data: Map<String, *>): BackupVars = BackupVars(
+        data.filter { it.value is Boolean } as? Map<String, Boolean>,
+        data.filter { it.value is Int } as? Map<String, Int>,
+        data.filter { it.value is String } as? Map<String, String>,
+        data.filter { it.value is Float } as? Map<String, Float>,
+        data.filter { it.value is Long } as? Map<String, Long>,
+        data.filter { it.value as? Set<String> != null } as? Map<String, Set<String>>,
+    )
+
+    /**
+     * These stores are already represented by the legacy datastore/settings fields, or contain
+     * a device-bound Android Keystore wrapped passphrase that must not migrate to another device.
+     */
+    private fun isExcludedPreferenceFile(context: Context, name: String): Boolean =
+        name == PREFERENCES_NAME ||
+            name == "${context.packageName}_preferences" ||
+            name == BACKUP_PASSPHRASE_PREFS
+
+    private fun captureNamedPreferences(
+        context: Context,
+        includeSensitive: Boolean,
+    ): Map<String, BackupVars> {
+        val directory = File(context.applicationInfo.dataDir, "shared_prefs")
+        return directory.listFiles()
+            ?.asSequence()
+            ?.filter { it.isFile && it.name.endsWith(".xml", ignoreCase = true) }
+            ?.mapNotNull { file ->
+                val name = file.name.removeSuffix(".xml")
+                if (isExcludedPreferenceFile(context, name)) {
+                    null
+                } else {
+                    val values = context.getSharedPreferences(name, Context.MODE_PRIVATE).all
+                        .filterKeys { it.isTransferable(includeSensitive) }
+                    name to vars(values)
+                }
+            }
+            ?.toMap()
+            ?: emptyMap()
+    }
+
+    private fun isValidPreferenceFileName(name: String): Boolean =
+        name.isNotBlank() &&
+            name != "." &&
+            name != ".." &&
+            !name.contains('/') &&
+            !name.contains('\\') &&
+            !name.contains('\u0000') &&
+            !name.endsWith(".xml", ignoreCase = true)
+
+    private fun SharedPreferences.Editor.putBackupVars(vars: BackupVars) {
+        vars.bool?.forEach { (key, value) ->
+            if (key.isTransferable(includeSensitive = true)) putBoolean(key, value)
+        }
+        vars.int?.forEach { (key, value) ->
+            if (key.isTransferable(includeSensitive = true)) putInt(key, value)
+        }
+        vars.string?.forEach { (key, value) ->
+            if (key.isTransferable(includeSensitive = true)) putString(key, value)
+        }
+        vars.float?.forEach { (key, value) ->
+            if (key.isTransferable(includeSensitive = true)) putFloat(key, value)
+        }
+        vars.long?.forEach { (key, value) ->
+            if (key.isTransferable(includeSensitive = true)) putLong(key, value)
+        }
+        vars.stringSet?.forEach { (key, value) ->
+            if (key.isTransferable(includeSensitive = true)) putStringSet(key, value?.toSet())
+        }
+    }
+
+    /**
+     * Restore a versioned snapshot of plugin/extension SharedPreferences. Version 3 backups are
+     * always encrypted because arbitrary extension preference keys may contain credentials that
+     * cannot be reliably identified by a fixed sensitive-key list.
+     */
+    private fun restoreNamedPreferences(context: Context, backupFile: BackupFile) {
+        val invalidName = backupFile.namedPreferences.keys.firstOrNull {
+            !isValidPreferenceFileName(it) || isExcludedPreferenceFile(context, it)
+        }
+        if (invalidName != null) {
+            throw IllegalArgumentException("Invalid or protected preference file name in backup")
+        }
+
+        val directory = File(context.applicationInfo.dataDir, "shared_prefs")
+        val existingNames = directory.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".xml", ignoreCase = true) }
+            ?.map { it.name.removeSuffix(".xml") }
+            .orEmpty()
+
+        // Treat version 3 as a snapshot: remove transferable keys from current named stores before
+        // applying the backup, so URLs added after the backup do not survive a restore.
+        val namesToRestore = (existingNames + backupFile.namedPreferences.keys)
+            .filterNot { isExcludedPreferenceFile(context, it) }
+            .toSet()
+
+        namesToRestore.forEach { name ->
+            if (!isValidPreferenceFileName(name)) {
+                throw IllegalArgumentException("Invalid preference file name")
+            }
+            val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+            val editor = preferences.edit()
+            preferences.all.keys
+                .filter { it.isTransferable(includeSensitive = true) }
+                .forEach(editor::remove)
+            backupFile.namedPreferences[name]?.let(editor::putBackupVars)
+            editor.apply()
+        }
+    }
+
     private fun getBackup(context: Context, includeSensitive: Boolean): BackupFile {
         val allData = context.getSharedPrefs().all.filter {
             it.key.isTransferable(includeSensitive)
@@ -151,15 +265,6 @@ object BackupUtils {
         val allSettings = context.getDefaultSharedPrefs().all.filter {
             it.key.isTransferable(includeSensitive)
         }
-
-        fun vars(data: Map<String, *>): BackupVars = BackupVars(
-            data.filter { it.value is Boolean } as? Map<String, Boolean>,
-            data.filter { it.value is Int } as? Map<String, Int>,
-            data.filter { it.value is String } as? Map<String, String>,
-            data.filter { it.value is Float } as? Map<String, Float>,
-            data.filter { it.value is Long } as? Map<String, Long>,
-            data.filter { it.value as? Set<String> != null } as? Map<String, Set<String>>,
-        )
 
         val repositories = (
             context.getKey<Array<RepositoryData>>(REPOSITORIES_KEY) ?: emptyArray()
@@ -193,6 +298,7 @@ object BackupUtils {
             version = BACKUP_FORMAT_VERSION,
             containsSensitiveData = includeSensitive,
             plugins = onlinePlugins + localPlugins,
+            namedPreferences = captureNamedPreferences(context, includeSensitive),
         )
     }
 
@@ -206,6 +312,9 @@ object BackupUtils {
     ) {
         if (backupFile.version > BACKUP_FORMAT_VERSION) {
             throw IllegalArgumentException("Backup was created by a newer unsupported version")
+        }
+        if (backupFile.version >= 3 && !secureContainer) {
+            throw SecurityException("Version 3 backups contain named preferences and must be encrypted")
         }
         if (backupFile.containsSensitiveData && !secureContainer) {
             throw SecurityException("Sensitive backup data must be inside an encrypted container")
@@ -235,6 +344,10 @@ object BackupUtils {
             context.restoreMap(backupFile.datastore.float, includeSensitive = secureContainer)
             context.restoreMap(backupFile.datastore.long, includeSensitive = secureContainer)
             context.restoreMap(backupFile.datastore.stringSet, includeSensitive = secureContainer)
+        }
+
+        if (backupFile.version >= 3) {
+            restoreNamedPreferences(context, backupFile)
         }
 
         AccountManager.refreshCachedAccounts()
