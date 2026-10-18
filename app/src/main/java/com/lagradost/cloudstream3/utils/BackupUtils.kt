@@ -364,7 +364,7 @@ object BackupUtils {
         // Version 2+ contains an authoritative online-plugin manifest. Remove online
         // plugins that are not part of the snapshot so restore does not silently
         // merge stale plugins from the current installation.
-        if (backupFile.version >= BACKUP_FORMAT_VERSION) {
+        if (backupFile.version >= 2) {
             val expected = online.map { it.internalName to it.pluginUrl }.toSet()
             PluginManager.getPluginsOnline()
                 .filter { (it.internalName to it.url) !in expected }
