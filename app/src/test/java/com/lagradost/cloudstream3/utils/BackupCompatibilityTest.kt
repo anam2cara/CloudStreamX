@@ -45,7 +45,7 @@ class BackupCompatibilityTest {
         val current = BackupUtils.BackupFile(
             datastore = BackupUtils.BackupVars(null, null, null, null, null, null),
             settings = BackupUtils.BackupVars(null, null, null, null, null, null),
-            version = 3,
+            version = 2,
             containsSensitiveData = true,
             plugins = listOf(
                 BackupUtils.BackupPlugin(
@@ -56,7 +56,7 @@ class BackupCompatibilityTest {
             ),
         )
 
-        assertEquals(3, current.version)
+        assertEquals(2, current.version)
         assertTrue(current.containsSensitiveData)
         assertEquals("Example", current.plugins.single().internalName)
     }
