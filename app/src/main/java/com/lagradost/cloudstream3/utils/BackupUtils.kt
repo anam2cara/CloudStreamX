@@ -320,6 +320,25 @@ object BackupUtils {
             throw SecurityException("Sensitive backup data must be inside an encrypted container")
         }
 
+        // Version 3 is a complete preference snapshot, not a merge. Clear transferable keys
+        // first so settings/URLs added after the backup do not leak into the restored state.
+        if (backupFile.version >= 3) {
+            if (restoreSettings) {
+                context.getDefaultSharedPrefs().edit {
+                    context.getDefaultSharedPrefs().all.keys
+                        .filter { it.isTransferable(includeSensitive = true) }
+                        .forEach(::remove)
+                }
+            }
+            if (restoreDataStore) {
+                context.getSharedPrefs().edit {
+                    context.getSharedPrefs().all.keys
+                        .filter { it.isTransferable(includeSensitive = true) }
+                        .forEach(::remove)
+                }
+            }
+        }
+
         if (restoreSettings) {
             context.restoreMap(backupFile.settings.bool, true, secureContainer)
             context.restoreMap(backupFile.settings.int, true, secureContainer)
