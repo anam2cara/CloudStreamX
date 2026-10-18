@@ -1,3 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <cloud-backup>
+        <!-- The passphrase is wrapped by a device-local Android Keystore key and cannot be migrated. -->
+        <exclude domain="sharedpref" path="cloudstreamx_secure_backup.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- The passphrase is wrapped by a device-local Android Keystore key and cannot be migrated. -->
+        <exclude domain="sharedpref" path="cloudstreamx_secure_backup.xml" />
+    </device-transfer>
 </data-extraction-rules>
