@@ -142,7 +142,7 @@ object TestingUtils {
             val maxResults = resultsByQuery.maxOfOrNull { it.size } ?: 0
             for (index in 0 until maxResults) {
                 resultsByQuery.forEach { results ->
-                    results.getOrNull(index)?.let(::add)
+                    results.getOrNull(index)?.let { add(it) }
                 }
             }
         }.distinctBy { it.url }
