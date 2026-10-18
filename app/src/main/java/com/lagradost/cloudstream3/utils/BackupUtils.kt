@@ -253,7 +253,7 @@ object BackupUtils {
             preferences.all.keys
                 .filter { it.isTransferable(includeSensitive = true) }
                 .forEach(editor::remove)
-            backupFile.namedPreferences[name]?.let(editor::putBackupVars)
+            backupFile.namedPreferences[name]?.let { editor.putBackupVars(it) }
             editor.apply()
         }
     }
