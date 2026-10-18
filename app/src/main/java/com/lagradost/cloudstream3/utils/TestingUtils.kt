@@ -54,7 +54,11 @@ object TestingUtils {
     private fun assertNotNull(message: String, value: Any?) { if (value == null) fail(message) }
 
     class TestResultList(val results: List<SearchResponse>) : TestResult(true)
-    class TestResultLoad(val extractorData: String, val shouldLoadLinks: Boolean) : TestResult(true)
+    class TestResultLoad(
+        val extractorData: String,
+        val shouldLoadLinks: Boolean,
+        val linkApi: MainAPI,
+    ) : TestResult(true)
 
     class TestResultProvider(
         success: Boolean,
@@ -113,22 +117,37 @@ object TestingUtils {
         testQueries: List<String>,
         logger: Logger,
     ): TestResult {
-        val searchResults = testQueries.firstNotNullOfOrNull { query ->
+        // Test all candidate queries. A query may return valid metadata whose items have no
+        // playable links; interleave results so one query cannot consume every link-test slot.
+        val resultsByQuery = mutableListOf<List<SearchResponse>>()
+        testQueries.forEach { query ->
             try {
                 logger.log("Searching for: $query")
-                api.search(query, 1)?.items?.takeIf { it.isNotEmpty() }
+                val results = api.search(query, 1)?.items.orEmpty()
+                if (results.isNotEmpty()) {
+                    resultsByQuery.add(results)
+                }
             } catch (e: Throwable) {
                 if (e is NotImplementedError) {
                     fail("Provider has not implemented search()")
                 } else if (e is CancellationException) {
                     throw e
                 }
+                logger.warn("Search failed for \"$query\": ${e.message ?: e::class.simpleName}")
                 logError(e)
-                null
             }
         }
 
-        return if (searchResults.isNullOrEmpty()) {
+        val searchResults = buildList {
+            val maxResults = resultsByQuery.maxOfOrNull { it.size } ?: 0
+            for (index in 0 until maxResults) {
+                resultsByQuery.forEach { results ->
+                    results.getOrNull(index)?.let(::add)
+                }
+            }
+        }.distinctBy { it.url }
+
+        return if (searchResults.isEmpty()) {
             fail("Api ${api.name} did not return any search responses")
             TestResult.Fail // Should not be reached
         } else {
@@ -155,12 +174,19 @@ object TestingUtils {
                 return TestResult.Fail
             }
 
+            // Providers may delegate load() to another provider. Use the returned response's API
+            // for loadLinks() so the test exercises the same provider that produced the response.
+            val linkApi = APIHolder.getApiFromNameNull(loadResponse.apiName) ?: api
             if (loadResponse.apiName != api.name) {
-                logger.warn("Wrong apiName on LoadResponse: ${api.name} != ${loadResponse.apiName}")
+                if (linkApi !== api && linkApi.name == loadResponse.apiName) {
+                    logger.log("Load delegated from ${api.name} to ${linkApi.name}")
+                } else {
+                    logger.warn("Wrong apiName on LoadResponse: ${api.name} != ${loadResponse.apiName}")
+                }
             }
 
-            if (!api.supportedTypes.contains(loadResponse.type)) {
-                logger.warn("Api ${api.name} on load does not contain any of the supportedTypes: ${loadResponse.type}")
+            if (!linkApi.supportedTypes.contains(loadResponse.type)) {
+                logger.warn("Api ${linkApi.name} on load does not contain any of the supportedTypes: ${loadResponse.type}")
             }
 
             val url = when (loadResponse) {
@@ -205,7 +231,7 @@ object TestingUtils {
                 }
             } ?: return TestResult.Fail
 
-            return TestResultLoad(url, loadResponse.type != TvType.CustomMedia)
+            return TestResultLoad(url, loadResponse.type != TvType.CustomMedia, linkApi)
 
 //            val loadTest = testLoadResponse(api, load, logger)
 //            if (loadTest is TestResultLoad) {
@@ -303,7 +329,7 @@ object TestingUtils {
                             false
                         } else {
                             if (loadResponse.shouldLoadLinks) {
-                                testLinkLoading(api, loadResponse.extractorData, logger).success
+                                testLinkLoading(loadResponse.linkApi, loadResponse.extractorData, logger).success
                             } else {
                                 logger.log("Skipping link loading test")
                                 true
