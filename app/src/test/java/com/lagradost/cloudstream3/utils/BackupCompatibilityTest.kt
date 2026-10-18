@@ -41,7 +41,7 @@ class BackupCompatibilityTest {
     }
 
     @Test
-    fun currentBackupVersionCanCarryPluginManifest() {
+    fun versionTwoBackupCanCarryPluginManifest() {
         val current = BackupUtils.BackupFile(
             datastore = BackupUtils.BackupVars(null, null, null, null, null, null),
             settings = BackupUtils.BackupVars(null, null, null, null, null, null),
