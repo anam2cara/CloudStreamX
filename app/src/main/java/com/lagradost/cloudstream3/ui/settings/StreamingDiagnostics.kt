@@ -8,7 +8,7 @@ import android.net.Uri
  */
 internal object StreamingDiagnostics {
     private val logLine = Regex(
-        """^\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+\\d+\\s+\\d+\\s+([VDIWEF])\\s+([^:]+?)\\s*:\\s?(.*)$"""
+        """^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+([^:]+?)\s*:\s?(.*)$"""
     )
 
     private val ignoredTags = Regex(
@@ -26,19 +26,19 @@ internal object StreamingDiagnostics {
     private val providerTag = Regex("""(?i)^.*(?:Provider|Extractor|Server|MainAPI|ApiError)$""")
 
     private val diagnosticMessage = Regex(
-        """(?i)(?:STREAM_DIAG|failed to find stream link|failed to extract|failed to load plugin|loaded plugin|loading plugin|unloading plugin|RepositoryData|safeApiCall|ExtractorLink|UnknownHostException|NXDOMAIN|UnknownServiceException|SocketTimeoutException|ConnectException|ConnectTimeoutException|InterruptedIOException|SocketException|Connection reset|Broken pipe|SSLHandshakeException|SSLException|CertPathValidatorException|TLS handshake|HTTP(?:/\\d(?:\\.\\d)?)?\\s*(?:response|status)?\\s*[1-5]\\d\\d|response code\\s*=\\s*[1-5]\\d\\d|status(?:Code| code)?\\s*[=: ]\\s*[1-5]\\d\\d|InvalidResponseCodeException|content-type|content-length|mime.?type|codec|resolution|video.?size|bitrate|frame.?rate|\\bfps\\b|sample.?rate|buffering|playback.?exception|PlaybackException|LoadError|HttpDataSourceException|ParserException|DecoderInitializationException|MediaCodec.*Exception|renderer.*error|unsupported.*format|failed to connect|connect(?:ion)? timeout|read timeout|seek (?:failed|request|error)|not seekable|Rendered first frame|playback_state|playback_error|video_size|first_frame|tracks=|selected.*track|manifest|\\bHLS\\b|\\bDASH\\b|m3u8|\\.mpd|\\.m3u8|magnet:|torrent|redirect|provider.*(?:error|failed)|extractor.*(?:error|failed))"""
+        """(?i)(?:STREAM_DIAG|failed to find stream link|failed to extract|failed to load plugin|loaded plugin|loading plugin|unloading plugin|RepositoryData|safeApiCall|ExtractorLink|UnknownHostException|NXDOMAIN|UnknownServiceException|SocketTimeoutException|ConnectException|ConnectTimeoutException|InterruptedIOException|SocketException|Connection reset|Broken pipe|SSLHandshakeException|SSLException|CertPathValidatorException|TLS handshake|HTTP(?:/\d(?:\.\d)?)?\s*(?:response|status)?\s*[1-5]\d\d|response code\s*=\s*[1-5]\d\d|status(?:Code| code)?\s*[=: ]\s*[1-5]\d\d|InvalidResponseCodeException|content-type|content-length|mime.?type|codec|resolution|video.?size|bitrate|frame.?rate|\bfps\b|sample.?rate|buffering|playback.?exception|PlaybackException|LoadError|HttpDataSourceException|ParserException|DecoderInitializationException|MediaCodec.*Exception|renderer.*error|unsupported.*format|failed to connect|connect(?:ion)? timeout|read timeout|seek (?:failed|request|error)|not seekable|Rendered first frame|playback_state|playback_error|video_size|first_frame|tracks=|selected.*track|manifest|\bHLS\b|\bDASH\b|m3u8|\.mpd|\.m3u8|magnet:|torrent|redirect|provider.*(?:error|failed)|extractor.*(?:error|failed))"""
     )
 
     private val sensitiveHeaderLine = Regex(
-        """(?i)((?:^|[\\s,])(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\\s*:\\s*)[^\\r\\n]*"""
+        """(?i)((?:^|[\s,])(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:\s*)[^\r\n]*"""
     )
 
     private val sensitiveAssignment = Regex(
-        """(?i)\\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|passphrase|token|signature|sig|jwt)\\s*[:=]\\s*("[^"]*"|'[^']*'|[^,\\s;&]+)"""
+        """(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|passphrase|token|signature|sig|jwt)\s*[:=]\s*("[^"]*"|'[^']*'|[^,\s;&]+)"""
     )
 
-    private val urlPattern = Regex("""(?i)\\bhttps?://[^\\s"'<>]+""")
-    private val urlUserInfo = Regex("""(?i)(https?://)[^/\\s@]+@""")
+    private val urlPattern = Regex("""(?i)\bhttps?://[^\s"'<>]+""")
+    private val urlUserInfo = Regex("""(?i)(https?://)[^/\s@]+@""")
 
     fun filter(lines: Sequence<String>): List<String> {
         val filtered = lines
