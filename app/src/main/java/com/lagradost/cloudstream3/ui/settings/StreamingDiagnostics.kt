@@ -34,7 +34,7 @@ internal object StreamingDiagnostics {
     )
 
     private val sensitiveAssignment = Regex(
-        """(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|passphrase|token|signature|sig|jwt)\s*[:=]\s*("[^"]*"|'[^']*'|[^,\s;&]+)"""
+        """(?i)["']?\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|passphrase|token|signature|sig|jwt)\b["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^,\s;&]+)"""
     )
 
     private val urlPattern = Regex("""(?i)\bhttps?://[^\s"'<>]+""")
