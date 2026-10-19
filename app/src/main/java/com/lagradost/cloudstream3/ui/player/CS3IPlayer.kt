@@ -122,6 +122,13 @@ import javax.net.ssl.SSLSession
 import kotlin.uuid.toJavaUuid
 
 const val TAG = "CS3ExoPlayer"
+
+private fun streamingDiagnosticHost(url: String?): String {
+    if (url.isNullOrBlank()) return "unknown"
+    return runCatching {
+        Uri.parse(url).host?.takeIf { it.isNotBlank() } ?: "unknown"
+    }.getOrDefault("unknown")
+}
 const val PREFERRED_AUDIO_LANGUAGE_KEY = "preferred_audio_language"
 
 /** toleranceBeforeUs – The maximum time that the actual position seeked to may precede the
@@ -799,10 +806,10 @@ class CS3IPlayer : IPlayer {
 
             val source = if (interceptor == null) {
                 if (engine == null) {
-                    Log.d(TAG, "Using DefaultHttpDataSource for $link")
+                    Log.d(TAG, "STREAM_DIAG dataSource=OkHttpDataSource cronet=false host=${streamingDiagnosticHost(link.url)}")
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
-                    Log.d(TAG, "Using CronetDataSource for $link")
+                    Log.d(TAG, "STREAM_DIAG dataSource=CronetDataSource host=${streamingDiagnosticHost(link.url)}")
                     CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
@@ -811,7 +818,7 @@ class CS3IPlayer : IPlayer {
                         .setHandleSetCookieRequests(true)
                 }
             } else {
-                Log.d(TAG, "Using OkHttpDataSource for $link")
+                Log.d(TAG, "STREAM_DIAG dataSource=OkHttpDataSource interceptor=true host=${streamingDiagnosticHost(link.url)}")
                 val client = app.baseClient.newBuilder()
                     .addInterceptor(interceptor)
                     .build()
@@ -918,10 +925,12 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun seekTime(time: Long, source: PlayerEventSource) {
+        Log.i(TAG, "STREAM_DIAG seek_request kind=relative deltaMs=$time source=$source")
         exoPlayer?.seekTime(time, source)
     }
 
     override fun seekTo(time: Long, source: PlayerEventSource) {
+        Log.i(TAG, "STREAM_DIAG seek_request kind=absolute positionMs=$time source=$source")
         if (isMediaSeekable) {
             updatedTime(time, source)
             exoPlayer?.seekTo(time)
@@ -1450,6 +1459,19 @@ class CS3IPlayer : IPlayer {
             exoPlayer?.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
                     safe {
+                        val trackDiagnostics = tracks.groups.flatMap { group ->
+                            val trackType = when (group.type) {
+                                TRACK_TYPE_VIDEO -> "video"
+                                TRACK_TYPE_AUDIO -> "audio"
+                                TRACK_TYPE_TEXT -> "text"
+                                else -> "other-${group.type}"
+                            }
+                            group.getFormats().map { (format, _) ->
+                                "$trackType selectedGroup=${group.isSelected} mime=${format.sampleMimeType ?: format.containerMimeType ?: "unknown"} codec=${format.codecs ?: "unknown"} lang=${format.language ?: "und"} resolution=${format.width}x${format.height} bitrate=${format.bitrate} fps=${format.frameRate} channels=${format.channelCount} sampleRate=${format.sampleRate}"
+                            }
+                        }.joinToString(separator = " | ")
+                        Log.i(TAG, "STREAM_DIAG tracks=${trackDiagnostics.ifBlank { "none" }.take(3000)}")
+
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
 
                         playerSelectedSubtitleTracks =
@@ -1540,6 +1562,11 @@ class CS3IPlayer : IPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    Log.e(
+                        TAG,
+                        "STREAM_DIAG playback_error code=${error.errorCode} message=${error.message ?: "unknown"} durationMs=${exoPlayer?.duration ?: -1}",
+                        error
+                    )
                     // If the Network fails then ignore the exception if the duration is set.
                     // This is to switch mirrors automatically if the stream has not been fetched, but
                     // allow playing the buffer without internet as then the duration is fetched.
@@ -1586,6 +1613,10 @@ class CS3IPlayer : IPlayer {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     super.onIsPlayingChanged(isPlaying)
+                    Log.i(
+                        TAG,
+                        "STREAM_DIAG playing=$isPlaying positionMs=${exoPlayer?.currentPosition ?: -1} bufferedPositionMs=${exoPlayer?.bufferedPosition ?: -1}"
+                    )
                     if (isPlaying) {
                         event(RequestAudioFocusEvent())
                         onRenderFirst()
@@ -1594,6 +1625,22 @@ class CS3IPlayer : IPlayer {
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     super.onPlaybackStateChanged(playbackState)
+                    val stateName = when (playbackState) {
+                        Player.STATE_IDLE -> "IDLE"
+                        Player.STATE_BUFFERING -> "BUFFERING"
+                        Player.STATE_READY -> "READY"
+                        Player.STATE_ENDED -> "ENDED"
+                        else -> "UNKNOWN-$playbackState"
+                    }
+                    exoPlayer?.let { player ->
+                        val durationMs = player.duration
+                            .takeIf { it != TIME_UNSET && it >= 0 }
+                            ?.toString() ?: "unknown"
+                        Log.i(
+                            TAG,
+                            "STREAM_DIAG playback_state=$stateName playWhenReady=${player.playWhenReady} isPlaying=${player.isPlaying} positionMs=${player.currentPosition} bufferedPositionMs=${player.bufferedPosition} durationMs=$durationMs"
+                        )
+                    }
                     when (playbackState) {
                         Player.STATE_READY -> {
 
@@ -1628,12 +1675,24 @@ class CS3IPlayer : IPlayer {
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     super.onVideoSizeChanged(videoSize)
+                    Log.i(
+                        TAG,
+                        "STREAM_DIAG video_size width=${videoSize.width} height=${videoSize.height} rotationDegrees=${videoSize.unappliedRotationDegrees} pixelRatio=${videoSize.pixelWidthHeightRatio}"
+                    )
                     event(ResizedEvent(height = videoSize.height, width = videoSize.width))
                 }
 
                 override fun onRenderedFirstFrame() {
                     super.onRenderedFirstFrame()
                     onRenderFirst()
+                    val videoFormat = exoPlayer?.videoFormat
+                    val audioFormat = exoPlayer?.audioFormat
+                    val durationMs = exoPlayer?.duration
+                        ?.takeIf { it != TIME_UNSET && it >= 0 } ?: -1L
+                    Log.i(
+                        TAG,
+                        "STREAM_DIAG first_frame host=${streamingDiagnosticHost(currentLink?.url)} videoMime=${videoFormat?.sampleMimeType ?: "unknown"} videoCodec=${videoFormat?.codecs ?: "unknown"} resolution=${videoFormat?.width ?: 0}x${videoFormat?.height ?: 0} bitrate=${videoFormat?.bitrate ?: -1} fps=${videoFormat?.frameRate ?: -1f} audioMime=${audioFormat?.sampleMimeType ?: "unknown"} audioCodec=${audioFormat?.codecs ?: "unknown"} durationMs=$durationMs"
+                    )
                     updatedTime(source = PlayerEventSource.Player)
                 }
             }.also { playerListener = it })
@@ -1763,7 +1822,7 @@ class CS3IPlayer : IPlayer {
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
                 DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
+                Log.e(TAG, "STREAM_DIAG audio_source_error host=${streamingDiagnosticHost(audio.url)} message=${e.message ?: "unknown"}", e)
                 null
             }
         }
@@ -1801,7 +1860,10 @@ class CS3IPlayer : IPlayer {
     @SuppressLint("UnsafeOptInUsageError")
     @MainThread
     private fun loadOnlinePlayer(context: Context, link: ExtractorLink, retry: Boolean = false) {
-        Log.i(TAG, "loadOnlinePlayer $link")
+        Log.i(
+            TAG,
+            "STREAM_DIAG stream_open source=${link.source} name=${link.name} protocol=${link.type} mime=${link.type.getMimeType()} quality=${link.quality} host=${streamingDiagnosticHost(link.url)} retry=$retry"
+        )
         try {
             val mime = when (link.type) {
                 ExtractorLinkType.M3U8 -> MimeTypes.APPLICATION_M3U8
