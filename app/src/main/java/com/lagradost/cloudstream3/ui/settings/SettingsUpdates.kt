@@ -161,10 +161,14 @@ class SettingsUpdates : BasePreferenceFragmentCompat() {
                 val process = Runtime.getRuntime().exec(arrayOf(
                     "logcat",
                     "--pid=$pid",
+                    "-v",
+                    "threadtime",
                     "-d"
                 ))
                 val bufferedReader = BufferedReader(InputStreamReader(process.inputStream))
-                bufferedReader.lineSequence().forEach { logList.add(it) }
+                bufferedReader.use { reader ->
+                    logList.addAll(StreamingDiagnostics.filter(reader.lineSequence()))
+                }
             } catch (e: Exception) {
                 logError(e) // kinda ironic
             }
