@@ -1822,7 +1822,7 @@ class CS3IPlayer : IPlayer {
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
                 DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
+                Log.e(TAG, "STREAM_DIAG audio_source_error host=${streamingDiagnosticHost(audio.url)} message=${e.message ?: "unknown"}", e)
                 null
             }
         }
