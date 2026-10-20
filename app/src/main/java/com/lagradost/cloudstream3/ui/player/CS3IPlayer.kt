@@ -463,6 +463,15 @@ class CS3IPlayer : IPlayer {
             hasToken("en", "eng", "english", "ja", "jpn", "japanese", "jap")
     }
 
+    private fun Format.audioPreferenceRank(): Int {
+        return when {
+            normalizeAllowedAudioLanguage(language) == "ja" ||
+                Regex("""(?<![a-z])(?:ja|jpn|japanese|jap)(?![a-z])""")
+                    .containsMatchIn(listOfNotNull(label, id).joinToString(" ").lowercase()) -> 0
+            else -> 1
+        }
+    }
+
     private fun Format.toAudioTrack(formatIndex: Int?): AudioTrack {
         return AudioTrack(
             this.id,
@@ -1484,6 +1493,51 @@ class CS3IPlayer : IPlayer {
             exoPlayer?.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
                     safe {
+                        // Enforce the allow-list on playback, not only in the track picker.
+                        val audioGroups = tracks.groups.filter { it.type == TRACK_TYPE_AUDIO }
+                        val allowedAudioTracks = audioGroups.flatMap { group ->
+                            group.getFormats()
+                                .filter { (format, index) ->
+                                    group.isTrackSupported(index) && format.isAllowedAudioTrack()
+                                }
+                                .map { (format, index) -> Triple(group, index, format) }
+                        }
+                        val hasSelectedAllowedAudio = audioGroups.any { group ->
+                            group.getFormats().any { (format, index) ->
+                                group.isTrackSupported(index) &&
+                                    group.isTrackSelected(index) &&
+                                    format.isAllowedAudioTrack()
+                            }
+                        }
+                        val selector = exoPlayer?.trackSelector as? DefaultTrackSelector
+                        if (selector != null) {
+                            val parameters = selector.parameters
+                            val audioDisabled = parameters.disabledTrackTypes.contains(TRACK_TYPE_AUDIO)
+                            if (allowedAudioTracks.isEmpty()) {
+                                if (!audioDisabled) {
+                                    selector.parameters = parameters.buildUpon()
+                                        .setTrackTypeDisabled(TRACK_TYPE_AUDIO, true)
+                                        .build()
+                                }
+                            } else if (audioDisabled || !hasSelectedAllowedAudio) {
+                                val preferred = allowedAudioTracks.minByOrNull { it.third.audioPreferenceRank() }
+                                if (preferred != null) {
+                                    val builder = parameters.buildUpon()
+                                        .setTrackTypeDisabled(TRACK_TYPE_AUDIO, false)
+                                    if (!hasSelectedAllowedAudio) {
+                                        builder.clearOverridesOfType(TRACK_TYPE_AUDIO)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(
+                                                    preferred.first.mediaTrackGroup,
+                                                    preferred.second
+                                                )
+                                            )
+                                    }
+                                    selector.parameters = builder.build()
+                                }
+                            }
+                        }
+
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
 
                         playerSelectedSubtitleTracks =
