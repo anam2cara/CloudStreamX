@@ -380,14 +380,15 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
-        preferredAudioTrackLanguage = trackLanguage
+        val allowedLanguage = normalizeAllowedAudioLanguage(trackLanguage)
+        preferredAudioTrackLanguage = allowedLanguage
         id?.let { trackId ->
             val trackFormatIndex = formatIndex ?: 0
             exoPlayer?.currentTracks?.groups
                 ?.filter { it.type == TRACK_TYPE_AUDIO }
                 ?.find { group ->
                     group.getFormats().any { (format, _) ->
-                        format.id == trackId
+                        format.id == trackId && format.isAllowedAudioTrack()
                     }
                 }
                 ?.let { group ->
@@ -406,11 +407,14 @@ class CS3IPlayer : IPlayer {
                     return
                 }
         }
-        // Fallback to language-based selection
-        exoPlayer?.trackSelectionParameters = exoPlayer?.trackSelectionParameters
-            ?.buildUpon()
-            ?.setPreferredAudioLanguage(trackLanguage)
-            ?.build() ?: return
+
+        // Never fall back to an audio language outside English or Japanese.
+        val parameters = exoPlayer?.trackSelectionParameters?.buildUpon() ?: return
+        exoPlayer?.trackSelectionParameters = if (allowedLanguage != null) {
+            parameters.setPreferredAudioLanguage(allowedLanguage).build()
+        } else {
+            parameters.setPreferredAudioLanguages("ja", "en").build()
+        }
     }
 
     /**
@@ -428,6 +432,35 @@ class CS3IPlayer : IPlayer {
                 this.mediaTrackGroup.getFormat(i) to i
             else null
         }
+    }
+
+    private fun normalizeAllowedAudioLanguage(language: String?): String? {
+        val normalized = language?.trim()?.lowercase()?.replace('_', '-') ?: return null
+        return when {
+            normalized == "en" || normalized == "eng" || normalized == "english" ||
+                normalized.startsWith("en-") -> "en"
+            normalized == "ja" || normalized == "jpn" || normalized == "japanese" ||
+                normalized.startsWith("ja-") -> "ja"
+            else -> null
+        }
+    }
+
+    private fun Format.isAllowedAudioTrack(): Boolean {
+        val metadata = listOfNotNull(language, label, id)
+            .joinToString(" ")
+            .lowercase()
+
+        fun hasToken(vararg tokens: String): Boolean =
+            tokens.any { token ->
+                Regex("""(?<![a-z])${Regex.escape(token)}(?![a-z])""")
+                    .containsMatchIn(metadata)
+            }
+
+        // Reject tracks explicitly marked with any unsupported language, including mixed labels.
+        if (hasToken("ta", "tam", "tamil", "hi", "hin", "hindi")) return false
+
+        return normalizeAllowedAudioLanguage(language) != null ||
+            hasToken("en", "eng", "english", "ja", "jpn", "japanese", "jap")
     }
 
     private fun Format.toAudioTrack(formatIndex: Int?): AudioTrack {
@@ -469,7 +502,8 @@ class CS3IPlayer : IPlayer {
         var currentAudioTrack: AudioTrack? = null
         val audioTracks = allTrackGroups.filter { it.type == TRACK_TYPE_AUDIO }
             .flatMap { group ->
-                group.getFormats().map { (format, formatIndex) ->
+                group.getFormats().mapNotNull { (format, formatIndex) ->
+                    if (!format.isAllowedAudioTrack()) return@mapNotNull null
                     val audioTrack = format.toAudioTrack(formatIndex)
                     if (group.isTrackSelected(formatIndex)) {
                         currentAudioTrack = audioTrack
@@ -875,7 +909,7 @@ class CS3IPlayer : IPlayer {
                 // This will not force higher quality videos to fail
                 // but will make the m3u8 pick the correct preferred
                 .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight ?: Int.MAX_VALUE)
-                .setPreferredAudioLanguage(null)
+                .setPreferredAudioLanguages("ja", "en")
                 .build()
             return trackSelector
         }
