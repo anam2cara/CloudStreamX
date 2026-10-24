@@ -710,6 +710,12 @@ class CS3IPlayer : IPlayer {
          * 2. Mem consumption/GC
          * 3. Disk usage, as we simply use the same folder
          * */
+        // Reuse one bounded executor for Cronet callbacks instead of creating
+        // an unmanaged executor for every video source.
+        private val cronetCallbackExecutor = Executors.newFixedThreadPool(4) { runnable ->
+            Thread(runnable, "CloudStreamX-Cronet").apply { isDaemon = true }
+        }
+
         private var cronetEngine: CronetEngine? = null
 
         /**
@@ -806,7 +812,8 @@ class CS3IPlayer : IPlayer {
             // https://gist.github.com/ShivamKumarJha/3c8398b47053ae05112d2a8f8b5de531
             return try {
                 val cacheDirectory = File(context.cacheDir, "CronetEngine")
-                cacheDirectory.deleteRecursively()
+                // Keep the HTTP cache between engine lifecycles. Cronet manages
+                // cache validity from response headers; clearing it here defeats reuse.
                 if (!cacheDirectory.exists()) {
                     cacheDirectory.mkdirs()
                 }
@@ -846,7 +853,7 @@ class CS3IPlayer : IPlayer {
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetCallbackExecutor)
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
