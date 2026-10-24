@@ -231,6 +231,7 @@ dependencies {
 
     // Android Core & Lifecycle
     implementation(libs.core.ktx)
+    implementation("androidx.tvprovider:tvprovider:1.1.0") // Android TV channel integration
     implementation(libs.activity.ktx)
     implementation(libs.annotation)
     implementation(libs.appcompat)
