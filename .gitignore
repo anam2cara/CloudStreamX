@@ -230,3 +230,30 @@ fabric.properties
 keystore.properties
 .env
 *.pem
+
+# --- File lokal, tidak untuk dikirim ---
+/.tmp/
+/caches/
+/daemon/
+/jdks/
+/kotlin-profile/
+/native/
+/notifications/
+/reports/
+/backups/
+/StremioX_*/
+/_*
+/t *
+/*.ps1
+/*.txt
+/*.patch
+/*.diff
+/*.b64
+/*.sh
+/csx-ui.xml
+/gradle/gradle-daemon-jvm.properties
+*.bak
+*.bak[0-9]
+*.bak_*
+*.before*
+*.idsig
