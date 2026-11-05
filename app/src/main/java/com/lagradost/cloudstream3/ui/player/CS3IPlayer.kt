@@ -107,6 +107,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkPlayList
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.PLAYREADY_DRM_UUID
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToLanguageName
+import com.lagradost.cloudstream3.utils.SubtitleHelper.fromLanguageToTagIETF
 import com.lagradost.cloudstream3.utils.WIDEVINE_DRM_UUID
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
 import kotlinx.coroutines.delay
@@ -167,6 +168,8 @@ class CS3IPlayer : IPlayer {
     private var lastMuteVolume: Float = 1.0f
 
     private var currentLink: ExtractorLink? = null
+    // True only while this source is using Cronet; cleared before a one-time fallback.
+    private var isUsingCronetForCurrentLink: Boolean = false
     private var currentDownloadedFile: ExtractorUri? = null
     private var hasUsedFirstRender = false
 
@@ -210,6 +213,8 @@ class CS3IPlayer : IPlayer {
     private var playerSelectedSubtitleTracks = listOf<Pair<String, Boolean>>()
     private var requestedListeningPercentages: List<Int>? = null
 
+    private val playbackPlayerGeneration = PlaybackPlayerGeneration()
+    private val playbackCallbackGeneration = PlaybackPlayerGeneration()
     private var eventHandler: ((PlayerEvent) -> Unit)? = null
 
     @AnyThread
@@ -222,6 +227,27 @@ class CS3IPlayer : IPlayer {
         }
     }
 
+    @AnyThread
+    private fun isCurrentPlaybackPlayer(sourcePlayer: ExoPlayer, generation: Long): Boolean {
+        return playbackPlayerGeneration.isCurrent(generation) && exoPlayer === sourcePlayer
+    }
+
+    @AnyThread
+    private fun eventFromPlaybackPlayer(
+        event: PlayerEvent,
+        sourcePlayer: ExoPlayer,
+        generation: Long
+    ) {
+        val callbackGeneration = playbackCallbackGeneration.snapshot()
+        runOnMainThread {
+            if (!playbackCallbackGeneration.isCurrent(callbackGeneration) ||
+                !isCurrentPlaybackPlayer(sourcePlayer, generation)
+            ) {
+                return@runOnMainThread
+            }
+            eventHandler?.invoke(event)
+        }
+    }
     /**
      * As initCallbacks and releaseCallbacks must always be done,
      * we use this to say that the player is in use.
@@ -230,6 +256,7 @@ class CS3IPlayer : IPlayer {
     var isPlayerActive: Boolean = false
 
     override fun releaseCallbacks() {
+        playbackCallbackGeneration.advance()
         eventHandler = null
         if (isPlayerActive) {
             isPlayerActive = false
@@ -243,6 +270,7 @@ class CS3IPlayer : IPlayer {
         @MainThread eventHandler: ((PlayerEvent) -> Unit),
         requestedListeningPercentages: List<Int>?,
     ) {
+        playbackCallbackGeneration.advance()
         this.requestedListeningPercentages = requestedListeningPercentages
         this.eventHandler = eventHandler
         if (!isPlayerActive) {
@@ -381,18 +409,80 @@ class CS3IPlayer : IPlayer {
             ?: return
     }
 
-    private fun isAllowedAudioLanguage(language: String?): Boolean {
-        val baseLanguage = language?.substringBefore('-')?.lowercase()
-        return baseLanguage == "en" || baseLanguage == "ja"
+    private val blockedAudioLanguageCodes = setOf(
+        "hi", "hin", "ta", "tam",
+        "bn", "ben", "gu", "guj",
+        "kn", "kan", "ml", "mal",
+        "mr", "mar", "ne", "nep",
+        "or", "ori", "pa", "pan",
+        "sd", "snd", "te", "tel",
+        "ur", "urd", "as", "asm",
+        "kok", "ks", "kas", "mai",
+        "mni", "sat", "doi", "brx", "sa", "san"
+    )
+
+    private fun audioLanguageCodes(language: String?): Set<String> {
+        if (language.isNullOrBlank()) return emptySet()
+
+        val lookupLanguage = language.trim()
+            .replace(Regex("\\s+\\d+$"), "")
+            .trim()
+
+        val rawCode = lookupLanguage
+            .substringBefore('-')
+            .substringBefore('_')
+            .lowercase()
+
+        val normalizedCode = fromLanguageToTagIETF(lookupLanguage)
+            ?.substringBefore('-')
+            ?.substringBefore('_')
+            ?.lowercase()
+
+        // Periksa kode mentah dan hasil normalisasi. Salah satunya bisa mengenali
+        // alias bahasa yang tidak dikenali oleh pemetaan bahasa.
+        return setOfNotNull(rawCode, normalizedCode)
+            .filter { it.isNotBlank() && it != "und" }
+            .toSet()
     }
 
+    private fun normalizeAudioLanguageCode(language: String?): String? {
+        if (language.isNullOrBlank()) return null
+
+        val lookupLanguage = language.trim()
+            .replace(Regex("\\s+\\d+$"), "")
+            .trim()
+
+        val normalizedCode = fromLanguageToTagIETF(lookupLanguage)
+            ?.substringBefore('-')
+            ?.substringBefore('_')
+            ?.lowercase()
+
+        if (!normalizedCode.isNullOrBlank() && normalizedCode != "und") {
+            return normalizedCode
+        }
+
+        return lookupLanguage
+            .substringBefore('-')
+            .substringBefore('_')
+            .lowercase()
+            .takeIf { it.isNotBlank() }
+    }
+
+    private fun isAllowedAudioLanguage(language: String?): Boolean {
+        // Metadata bahasa kosong tidak otomatis diblokir karena media tertentu
+        // memang tidak menyediakan metadata trek yang valid.
+        if (language.isNullOrBlank()) return true
+        return audioLanguageCodes(language).none { it in blockedAudioLanguageCodes }
+    }
     private fun getAllowedAudioTrack(
         groups: List<Tracks.Group>,
         preferredLanguage: String? = preferredAudioTrackLanguage
     ): Triple<TrackGroup, Int, Format>? {
-        val preferredBase = preferredLanguage?.substringBefore('-')?.lowercase()
-        return groups.filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
+        val preferredBase = normalizeAudioLanguageCode(preferredLanguage)
+
+        return groups
             .asSequence()
+            .filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
             .flatMap { group ->
                 (0 until group.mediaTrackGroup.length).asSequence().map { index ->
                     Triple(group.mediaTrackGroup, index, group.mediaTrackGroup.getFormat(index))
@@ -400,36 +490,38 @@ class CS3IPlayer : IPlayer {
             }
             .filter { (_, _, format) -> isAllowedAudioLanguage(format.language) }
             .sortedBy { (_, _, format) ->
-                when (format.language?.substringBefore('-')?.lowercase()) {
-                    preferredBase -> 0
-                    "en" -> 1
-                    "ja" -> 2
+                val languageCode = normalizeAudioLanguageCode(format.language)
+                when {
+                    preferredBase != null && languageCode == preferredBase -> 0
+                    languageCode == "en" -> 1
+                    languageCode == "ja" -> 2
                     else -> 3
                 }
             }
             .firstOrNull()
     }
-
     private fun enforceAllowedAudioTrack() {
         val player = exoPlayer ?: return
-        val selectedAllowed = player.currentTracks.groups
+        val audioGroups = player.currentTracks.groups
             .filter { it.type == TRACK_TYPE_AUDIO && it.isSupported }
-            .any { group ->
-                (0 until group.mediaTrackGroup.length).any { index ->
-                    group.isTrackSelected(index) &&
-                        isAllowedAudioLanguage(group.mediaTrackGroup.getFormat(index).language)
-                }
+
+        val selectedAllowed = audioGroups.any { group ->
+            (0 until group.mediaTrackGroup.length).any { index ->
+                group.isTrackSelected(index) &&
+                    isAllowedAudioLanguage(group.mediaTrackGroup.getFormat(index).language)
             }
+        }
         if (selectedAllowed) return
+
         val allowed = getAllowedAudioTrack(player.currentTracks.groups) ?: return
         val (trackGroup, trackIndex, _) = allowed
+
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
             .clearOverridesOfType(TRACK_TYPE_AUDIO)
             .setOverrideForType(TrackSelectionOverride(trackGroup, trackIndex))
             .build()
     }
-
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
         if (trackLanguage != null && !isAllowedAudioLanguage(trackLanguage)) return
         preferredAudioTrackLanguage = trackLanguage
@@ -645,6 +737,8 @@ class CS3IPlayer : IPlayer {
     }
 
     private fun releasePlayer(saveTime: Boolean = true) {
+        playbackPlayerGeneration.advance()
+        isUsingCronetForCurrentLink = false
         Log.i(TAG, "releasePlayer")
         eventLooperIndex += 1
         if (saveTime)
@@ -662,7 +756,7 @@ class CS3IPlayer : IPlayer {
                 pause()
             } catch (t: Throwable) {
                 // No documented exception, but just to be extra safe
-                logError(t)
+                Log.e(TAG, "Player pause cleanup failed: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
             }
             playerListener?.let {
                 removeListener(it)
@@ -771,7 +865,7 @@ class CS3IPlayer : IPlayer {
                     cronetEngine?.shutdown()
                     cronetExecutor?.shutdownNow()
                 } catch (t: Throwable) {
-                    logError(t)
+                    Log.e(TAG, "Cronet shutdown failed: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
                 } finally {
                     Log.d(TAG, "CronetEngine shutdown")
                     // Even if shutdown fails, the GC should take care of the engine/executor.
@@ -852,7 +946,7 @@ class CS3IPlayer : IPlayer {
             } catch (t: Throwable) {
                 cronetExecutor?.shutdownNow()
                 cronetExecutor = null
-                logError(t)
+                Log.e(TAG, "Cronet engine initialization failed: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
                 // Something went wrong, so we use the backup okhttp
                 null
             }
@@ -862,17 +956,21 @@ class CS3IPlayer : IPlayer {
             link: ExtractorLink,
             engine: CronetEngine?,
             interceptor: Interceptor?,
+            forceOkHttp: Boolean = false,
         ): HttpDataSource.Factory {
             val userAgent = link.headers.entries.find {
                 it.key.equals("User-Agent", ignoreCase = true)
             }?.value ?: USER_AGENT
 
-            val source = if (interceptor == null) {
+            val source = if (forceOkHttp) {
+                Log.d(TAG, "Retrying this source with OkHttp after a Cronet network failure")
+                OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
+            } else if (interceptor == null) {
                 if (engine == null) {
-                    Log.d(TAG, "Using OkHttpDataSource fallback for $link")
+                    Log.d(TAG, "Using OkHttpDataSource fallback")
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
-                    Log.d(TAG, "Using CronetDataSource for $link")
+                    Log.d(TAG, "Using CronetDataSource")
                     CronetDataSource.Factory(engine, cronetExecutor ?: Executors.newSingleThreadExecutor().also { cronetExecutor = it })
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
@@ -881,7 +979,7 @@ class CS3IPlayer : IPlayer {
                         .setHandleSetCookieRequests(true)
                 }
             } else {
-                Log.d(TAG, "Using OkHttpDataSource for $link")
+                Log.d(TAG, "Using OkHttpDataSource")
                 val client = app.baseClient.newBuilder()
                     .addInterceptor(interceptor)
                     .build()
@@ -919,7 +1017,7 @@ class CS3IPlayer : IPlayer {
                     databaseProvider
                 )
             } catch (e: Exception) {
-                logError(e)
+                Log.e(TAG, "Player cache initialization failed: ${PlaybackHealthTracker.safeErrorSummary(e) ?: e::class.simpleName}")
                 null
             }
         }
@@ -1021,13 +1119,24 @@ class CS3IPlayer : IPlayer {
                         // then resume to the current position once we are in STATE_READY again.
                         if (playbackState == Player.STATE_IDLE) {
                             val seekPosition = currentPosition
-                            exoPlayer?.addListener(object : Player.Listener {
+                            val seekPlayer = this
+                            val seekGeneration = playbackPlayerGeneration.snapshot()
+
+                            seekPlayer.addListener(object : Player.Listener {
                                 private var seekApplied = false
+
                                 override fun onPlaybackStateChanged(playbackState: Int) {
+                                    if (!isCurrentPlaybackPlayer(seekPlayer, seekGeneration)) {
+                                        seekApplied = true
+                                        seekPlayer.removeListener(this)
+                                        return
+                                    }
+
                                     if (seekApplied || playbackState != Player.STATE_READY) return
+
                                     seekApplied = true
-                                    exoPlayer?.seekTo(currentWindow, seekPosition)
-                                    exoPlayer?.removeListener(this)
+                                    seekPlayer.seekTo(currentWindow, seekPosition)
+                                    seekPlayer.removeListener(this)
                                 }
                             })
                             prepare()
@@ -1098,7 +1207,7 @@ class CS3IPlayer : IPlayer {
                 }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "handleEvent error", t)
+            Log.e(TAG, "handleEvent error: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
             event(ErrorEvent(t))
         }
     }
@@ -1125,7 +1234,7 @@ class CS3IPlayer : IPlayer {
                 )
             } catch (_: NullPointerException) {
             } catch (t: Throwable) {
-                logError(t)
+                Log.e(TAG, "Player background task failed: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
             }
             delay(1000)
         }
@@ -1459,6 +1568,7 @@ class CS3IPlayer : IPlayer {
         audioSources: List<MediaSource> = emptyList(),
         onlineSource: HttpDataSource.Factory? = null,
     ) {
+        val playerGeneration = playbackPlayerGeneration.advance()
         Log.i(TAG, "loadExo")
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
         val maxVideoHeight = settingsManager.getInt(
@@ -1496,14 +1606,25 @@ class CS3IPlayer : IPlayer {
             // entry (~first fragment, 3 s). On STATE_READY, re-seek to the actual saved position.
             // This may only be reproducible on large and fairly long fragmented MP4 files with
             // multiple sidx boxes.
-            if (onlineSource == null && playbackPosition > (exoPlayer?.duration ?: 0L)) {
-                exoPlayer?.addListener(object : Player.Listener {
+            val offlineSeekPlayer = exoPlayer
+            if (onlineSource == null && offlineSeekPlayer != null &&
+                playbackPosition > offlineSeekPlayer.duration
+            ) {
+                offlineSeekPlayer.addListener(object : Player.Listener {
                     private var seekApplied = false
+
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (!isCurrentPlaybackPlayer(offlineSeekPlayer, playerGeneration)) {
+                            seekApplied = true
+                            offlineSeekPlayer.removeListener(this)
+                            return
+                        }
+
                         if (seekApplied || playbackState != Player.STATE_READY) return
+
                         seekApplied = true
-                        exoPlayer?.seekTo(currentWindow, playbackPosition)
-                        exoPlayer?.removeListener(this)
+                        offlineSeekPlayer.seekTo(currentWindow, playbackPosition)
+                        offlineSeekPlayer.removeListener(this)
                     }
                 })
             }
@@ -1522,8 +1643,10 @@ class CS3IPlayer : IPlayer {
 
             LiveHelper.registerPlayer(exoPlayer)
 
-            exoPlayer?.addListener(object : Player.Listener {
+            val listenerPlayer = exoPlayer ?: return
+            listenerPlayer.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
+                    if (!isCurrentPlaybackPlayer(listenerPlayer, playerGeneration)) return
                     safe {
                         enforceAllowedAudioTrack()
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
@@ -1559,17 +1682,18 @@ class CS3IPlayer : IPlayer {
                                     )
                                 }
 
-                        event(EmbeddedSubtitlesFetchedEvent(tracks = exoPlayerReportedTracks))
-                        event(TracksChangedEvent())
-                        event(SubtitlesUpdatedEvent())
+                        eventFromPlaybackPlayer(EmbeddedSubtitlesFetchedEvent(tracks = exoPlayerReportedTracks), listenerPlayer, playerGeneration)
+                        eventFromPlaybackPlayer(TracksChangedEvent(), listenerPlayer, playerGeneration)
+                        eventFromPlaybackPlayer(SubtitlesUpdatedEvent(), listenerPlayer, playerGeneration)
                     }
                 }
 
                 // fixme: Use onPlaybackStateChanged(int) and onPlayWhenReadyChanged(boolean, int) instead.
                 @Suppress("OVERRIDE_DEPRECATION")
                 override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) {
+                    if (!isCurrentPlaybackPlayer(listenerPlayer, playerGeneration)) return
                     exoPlayer?.let { exo ->
-                        event(
+                        eventFromPlaybackPlayer(
                             StatusEvent(
                                 wasPlaying = if (isPlaying) CSPlayerLoading.IsPlaying else CSPlayerLoading.IsPaused,
                                 isPlaying =
@@ -1578,7 +1702,9 @@ class CS3IPlayer : IPlayer {
                                         Player.STATE_BUFFERING -> CSPlayerLoading.IsBuffering
                                         else -> if (exo.isPlaying) CSPlayerLoading.IsPlaying else CSPlayerLoading.IsPaused
                                     }
-                            )
+                            ),
+                            listenerPlayer,
+                            playerGeneration
                         )
                         isPlaying = exo.isPlaying
                     }
@@ -1599,7 +1725,7 @@ class CS3IPlayer : IPlayer {
                             }
 
                             Player.STATE_ENDED -> {
-                                event(VideoEndedEvent())
+                                eventFromPlaybackPlayer(VideoEndedEvent(), listenerPlayer, playerGeneration)
                             }
 
                             Player.STATE_BUFFERING -> {
@@ -1616,6 +1742,26 @@ class CS3IPlayer : IPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (!isCurrentPlaybackPlayer(listenerPlayer, playerGeneration)) return
+                    // Only retry through OkHttp for network connection failure/timeout while Cronet is active.
+                    val failedLink = currentLink
+                    val failedPlayer = listenerPlayer
+                    val retryableNetworkError =
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+
+                    if (isUsingCronetForCurrentLink && retryableNetworkError && failedLink != null && failedPlayer != null) {
+                        playbackPosition = failedPlayer.currentPosition
+                        currentWindow = failedPlayer.currentMediaItemIndex
+                        isPlaying = failedPlayer.playWhenReady
+                        isUsingCronetForCurrentLink = false
+                        Log.w(TAG, "Cronet network failure; trying OkHttp once")
+                        releasePlayer(saveTime = false)
+                        loadOnlinePlayer(context, failedLink, forceOkHttp = true)
+                        super.onPlayerError(error)
+                        return
+                    }
+
                     // If the Network fails then ignore the exception if the duration is set.
                     // This is to switch mirrors automatically if the stream has not been fetched, but
                     // allow playing the buffer without internet as then the duration is fetched.
@@ -1649,7 +1795,7 @@ class CS3IPlayer : IPlayer {
 
 
                         else -> {
-                            event(ErrorEvent(error))
+                            eventFromPlaybackPlayer(ErrorEvent(error), listenerPlayer, playerGeneration)
                         }
                     }
 
@@ -1661,14 +1807,16 @@ class CS3IPlayer : IPlayer {
                 //}
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (!isCurrentPlaybackPlayer(listenerPlayer, playerGeneration)) return
                     super.onIsPlayingChanged(isPlaying)
                     if (isPlaying) {
-                        event(RequestAudioFocusEvent())
+                        eventFromPlaybackPlayer(RequestAudioFocusEvent(), listenerPlayer, playerGeneration)
                         onRenderFirst()
                     }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (!isCurrentPlaybackPlayer(listenerPlayer, playerGeneration)) return
                     super.onPlaybackStateChanged(playbackState)
                     when (playbackState) {
                         Player.STATE_READY -> {
@@ -1703,18 +1851,21 @@ class CS3IPlayer : IPlayer {
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (!isCurrentPlaybackPlayer(listenerPlayer, playerGeneration)) return
                     super.onVideoSizeChanged(videoSize)
-                    event(ResizedEvent(height = videoSize.height, width = videoSize.width))
+                    eventFromPlaybackPlayer(ResizedEvent(height = videoSize.height, width = videoSize.width), listenerPlayer, playerGeneration)
                 }
 
                 override fun onRenderedFirstFrame() {
+                    if (!isCurrentPlaybackPlayer(listenerPlayer, playerGeneration)) return
                     super.onRenderedFirstFrame()
+                    eventFromPlaybackPlayer(FirstFrameRenderedEvent(), listenerPlayer, playerGeneration)
                     onRenderFirst()
                     updatedTime(source = PlayerEventSource.Player)
                 }
             }.also { playerListener = it })
         } catch (t: Throwable) {
-            Log.e(TAG, "loadExo error", t)
+            Log.e(TAG, "loadExo error: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
             event(ErrorEvent(t))
         }
     }
@@ -1784,7 +1935,7 @@ class CS3IPlayer : IPlayer {
             subtitleHelper.setActiveSubtitles(activeSubtitles.toSet())
             loadExo(context, listOf(MediaItemSlice(mediaItem, Long.MIN_VALUE)), subSources)
         } catch (t: Throwable) {
-            Log.e(TAG, "loadOfflinePlayer error", t)
+            Log.e(TAG, "loadOfflinePlayer error: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
             event(ErrorEvent(t))
         }
     }
@@ -1839,7 +1990,7 @@ class CS3IPlayer : IPlayer {
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
                 DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
+                Log.e(TAG, "Failed to create audio source: ${PlaybackHealthTracker.safeErrorSummary(e) ?: e::class.simpleName}")
                 null
             }
         }
@@ -1876,8 +2027,14 @@ class CS3IPlayer : IPlayer {
 
     @SuppressLint("UnsafeOptInUsageError")
     @MainThread
-    private fun loadOnlinePlayer(context: Context, link: ExtractorLink, retry: Boolean = false) {
-        Log.i(TAG, "loadOnlinePlayer $link")
+    private fun loadOnlinePlayer(
+        context: Context,
+        link: ExtractorLink,
+        retry: Boolean = false,
+        forceOkHttp: Boolean = false,
+    ) {
+        Log.i(TAG, "loadOnlinePlayer")
+        isUsingCronetForCurrentLink = false
         try {
             val mime = when (link.type) {
                 ExtractorLinkType.M3U8 -> MimeTypes.APPLICATION_M3U8
@@ -2018,11 +2175,14 @@ class CS3IPlayer : IPlayer {
             val provider = getApiFromNameNull(link.source)
             val interceptor: Interceptor? = provider?.getVideoInterceptor(link)
 
+            val engine = if (forceOkHttp) null else tryCreateEngine(context, simpleCacheSize)
+            isUsingCronetForCurrentLink = !forceOkHttp && interceptor == null && engine != null
             val onlineSourceFactory =
                 createVideoSource(
                     link = link,
-                    engine = tryCreateEngine(context, simpleCacheSize),
-                    interceptor = interceptor
+                    engine = engine,
+                    interceptor = interceptor,
+                    forceOkHttp = forceOkHttp
                 )
 
             val offlineSourceFactory = context.createOfflineSource()
@@ -2049,7 +2209,7 @@ class CS3IPlayer : IPlayer {
                 onlineSource = onlineSourceFactory
             )
         } catch (t: Throwable) {
-            Log.e(TAG, "loadOnlinePlayer error", t)
+            Log.e(TAG, "loadOnlinePlayer error: ${PlaybackHealthTracker.safeErrorSummary(t) ?: t::class.simpleName}")
             event(ErrorEvent(t))
         }
     }

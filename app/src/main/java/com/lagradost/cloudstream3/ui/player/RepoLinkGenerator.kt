@@ -27,6 +27,7 @@ class RepoLinkGenerator(
 ) : VideoGenerator<ResultEpisode>(episodes) {
     companion object {
         const val TAG = "RepoLink"
+        private const val MAX_CACHED_EPISODES = 40
         val cache: HashMap<Pair<String, Int>, Cache> =
             hashMapOf()
     }
@@ -50,14 +51,34 @@ class RepoLinkGenerator(
     ): Boolean {
         val current = videos.getOrNull(offset) ?: return false
 
+        val currentKey = current.apiName to current.id
         val currentCache = synchronized(cache) {
-            cache[current.apiName to current.id] ?: Cache(
-                mutableSetOf(),
-                mutableSetOf(),
-                unixTime,
-                false
-            ).also {
-                cache[current.apiName to current.id] = it
+            val now = unixTime
+            val iterator = cache.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val expired = synchronized(entry.value) {
+                    now - entry.value.lastCachedTimestamp > 60 * 20
+                }
+                if (expired && entry.key != currentKey) iterator.remove()
+            }
+
+            cache[currentKey] ?: run {
+                while (cache.size >= MAX_CACHED_EPISODES) {
+                    val oldestKey = cache.entries.minByOrNull { entry ->
+                        synchronized(entry.value) {
+                            entry.value.lastCachedTimestamp
+                        }
+                    }?.key ?: break
+                    cache.remove(oldestKey)
+                }
+
+                Cache(
+                    mutableSetOf(),
+                    mutableSetOf(),
+                    now,
+                    false
+                ).also { cache[currentKey] = it }
             }
         }
 

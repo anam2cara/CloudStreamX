@@ -107,6 +107,13 @@
                 android:nextFocusUp="@id/settings_credits"
                 android:text="@string/extensions" />
 
+            <TextView
+                android:id="@+id/settings_playback_health"
+                style="@style/SettingsItem"
+                android:nextFocusUp="@id/settings_extensions"
+                android:text="@string/playback_health_title"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/app_version_info"
                 android:layout_width="wrap_content"

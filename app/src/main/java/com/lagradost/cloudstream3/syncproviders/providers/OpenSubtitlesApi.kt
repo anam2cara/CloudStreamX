@@ -152,10 +152,10 @@ class OpenSubtitlesApi : SubtitleAPI() {
                 val name = filename ?: featureDetails?.movieName ?: featureDetails?.title
                 ?: featureDetails?.parentTitle ?: attr.release ?: query.query
                 val langTagIETF = fromCodeToLangTagIETF(attr.language) ?: ""
-                val resEpNum = featureDetails?.episodeNumber ?: query.epNumber
-                val resSeasonNum = featureDetails?.seasonNumber ?: query.seasonNumber
+                val resEpNum = featureDetails?.episodeNumber
+                val resSeasonNum = featureDetails?.seasonNumber
                 val year = featureDetails?.year ?: query.year
-                val type = if ((resSeasonNum ?: 0) > 0) TvType.TvSeries else TvType.Movie
+                val type = if ((resSeasonNum ?: query.seasonNumber ?: 0) > 0) TvType.TvSeries else TvType.Movie
                 val isHearingImpaired = attr.hearingImpaired ?: false
                 //Log.i(TAG, "Result id/name => ${item.id} / $name")
                 item.attributes?.files?.forEach { file ->

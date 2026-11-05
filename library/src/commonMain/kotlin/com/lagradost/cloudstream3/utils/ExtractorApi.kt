@@ -700,6 +700,16 @@ constructor(
     /** List of separate audio tracks that can be merged with this video */
     open var audioTracks: List<AudioFile> = emptyList(),
 ) : IDownloadableMinimum {
+    /**
+     * Runtime-only origin metadata assigned by loadExtractor().
+     * These values must not be serialized into plugin/link JSON.
+     */
+    @JsonIgnore
+    var originExtractorName: String? = null
+
+    @JsonIgnore
+    var originExtractorPlugin: String? = null
+
     val isM3u8: Boolean get() = type == ExtractorLinkType.M3U8
     val isDash: Boolean get() = type == ExtractorLinkType.DASH
 
@@ -934,7 +944,11 @@ suspend fun loadExtractor(
         val extractor = extractorApis[index]
         if (compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, ""))) {
             try {
-                extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
+                extractor.getUrl(currentUrl, referer, subtitleCallback) { link ->
+                    link.originExtractorName = extractor.name
+                    link.originExtractorPlugin = extractor.sourcePlugin
+                    callback(link)
+                }
             } catch (e: Exception) {
                 logError(e)
                 // Rethrow if we have timed out
@@ -955,7 +969,11 @@ suspend fun loadExtractor(
             ) > 80
         ) {
             try {
-                extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
+                extractor.getUrl(currentUrl, referer, subtitleCallback) { link ->
+                    link.originExtractorName = extractor.name
+                    link.originExtractorPlugin = extractor.sourcePlugin
+                    callback(link)
+                }
             } catch (e: Exception) {
                 logError(e)
                 // Rethrow if we have timed out
@@ -1426,6 +1444,7 @@ abstract class ExtractorApi {
         try {
             getUrl(url, referer, subtitleCallback, callback)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             logError(e)
         }
     }

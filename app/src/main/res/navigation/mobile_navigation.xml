@@ -153,7 +153,7 @@
 
     <fragment
         android:id="@+id/navigation_settings_general"
-        android:name="com.lagradost.cloudstream3.ui.settings.SettingsGeneral"
+        android:name="com.lagradost.cloudstream3.ui.settings.SettingsGeneralCompose"
         android:label="@string/title_settings"
         app:enterAnim="@anim/enter_anim"
         app:exitAnim="@anim/exit_anim"
@@ -338,6 +338,21 @@
         app:popEnterAnim="@anim/enter_anim"
         app:popExitAnim="@anim/exit_anim"
         tools:layout="@layout/main_settings" />
+    <fragment
+        android:id="@+id/navigation_playback_health"
+        android:name="com.lagradost.cloudstream3.ui.player.PlaybackHealthFragment"
+        android:label="@string/playback_health_title"
+        app:enterAnim="@anim/enter_anim"
+        app:exitAnim="@anim/exit_anim"
+        app:popEnterAnim="@anim/enter_anim"
+        app:popExitAnim="@anim/exit_anim" />
+    <action
+        android:id="@+id/action_navigation_global_to_navigation_playback_health"
+        app:destination="@id/navigation_playback_health"
+        app:enterAnim="@anim/enter_anim"
+        app:exitAnim="@anim/exit_anim"
+        app:popEnterAnim="@anim/enter_anim"
+        app:popExitAnim="@anim/exit_anim" />
     <action
         android:id="@+id/action_navigation_global_to_navigation_settings_ui"
         app:destination="@id/navigation_settings_ui"

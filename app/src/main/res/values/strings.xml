@@ -784,4 +784,16 @@
     </plurals>
     <string name="player_is_live">Live</string>
 
+    <string name="playback_health_title">Playback Health</string>
+    <string name="playback_health_loading">Loading playback history…</string>
+    <string name="playback_health_empty">No playback history yet. Play a video to start collecting data.</string>
+    <string name="playback_health_summary">SUMMARY</string>
+    <string name="playback_health_total_records">Recorded attempts: %1$d</string>
+    <string name="playback_health_first_frame_rate">Reached first frame: %1$d of %2$d finished attempts (%3$d%%)</string>
+    <string name="playback_health_average_startup">Average startup: %1$s</string>
+    <string name="playback_health_failures">Playback failures: %1$d</string>
+    <string name="playback_health_buffering">Total buffering: %1$s across %2$d events</string>
+    <string name="playback_health_recent">RECENT PLAYBACK</string>
+    <string name="playback_health_refresh">Refresh</string>
+    <string name="playback_health_unknown">Unknown</string>
 </resources>

@@ -15,6 +15,24 @@ import okhttp3.OkHttpClient
 import org.conscrypt.Conscrypt
 import java.io.File
 import java.security.Security
+// Cache bersama: satu objek memiliki folder http_cache.
+private const val HTTP_CACHE_MAX_SIZE = 50L * 1024L * 1024L
+private val sharedHttpCacheLock = Any()
+
+@Volatile
+private var sharedHttpCacheInstance: Cache? = null
+
+private fun getSharedHttpCache(context: Context): Cache {
+    sharedHttpCacheInstance?.let { return it }
+
+    return synchronized(sharedHttpCacheLock) {
+        sharedHttpCacheInstance ?: Cache(
+            directory = File(context.applicationContext.cacheDir, "http_cache"),
+            maxSize = HTTP_CACHE_MAX_SIZE
+        ).also { sharedHttpCacheInstance = it }
+    }
+}
+
 
 // Backwards compatible constructor, mark as deprecated later
 fun Requests.initClient(context: Context) {
@@ -48,14 +66,7 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 ignoreAllSSLErrors()
             }
         }
-        .cache(
-            // Note that you need to add a ResponseInterceptor to make this 100% active.
-            // The server response dictates if and when stuff should be cached.
-            Cache(
-                directory = File(context.cacheDir, "http_cache"),
-                maxSize = 50L * 1024L * 1024L // 50 MiB
-            )
-        ).apply {
+        .cache(getSharedHttpCache(context)).apply {
             when (dns) {
                 1 -> addGoogleDns()
                 2 -> addCloudFlareDns()

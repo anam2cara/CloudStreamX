@@ -220,10 +220,13 @@ class SettingsFragment : BaseFragment<MainSettingsBinding>(
             binding.settingsProfileText.text = currentAccount?.name
         }
 
+        binding.settingsPlaybackHealth.visibility = if (isLayout(TV)) View.GONE else View.VISIBLE
+
         binding.apply {
             listOf(
                 settingsGeneral to R.id.action_navigation_global_to_navigation_settings_general,
                 settingsPlayer to R.id.action_navigation_global_to_navigation_settings_player,
+                settingsPlaybackHealth to R.id.action_navigation_global_to_navigation_playback_health,
                 settingsCredits to R.id.action_navigation_global_to_navigation_settings_account,
                 settingsUi to R.id.action_navigation_global_to_navigation_settings_ui,
                 settingsProviders to R.id.action_navigation_global_to_navigation_settings_providers,

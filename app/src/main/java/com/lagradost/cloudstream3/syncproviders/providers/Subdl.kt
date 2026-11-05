@@ -97,9 +97,9 @@ class SubDlApi : SubtitleAPI() {
             val langTagIETF =
                 langTagIETF2subdl.entries.find { it.value == subtitle.lang }?.key ?:
                 subtitle.lang
-            val resEpNum = subtitle.episode ?: query.epNumber
-            val resSeasonNum = subtitle.season ?: query.seasonNumber
-            val type = if ((resSeasonNum ?: 0) > 0) TvType.TvSeries else TvType.Movie
+            val resEpNum = subtitle.episode
+            val resSeasonNum = subtitle.season
+            val type = if ((resSeasonNum ?: query.seasonNumber ?: 0) > 0) TvType.TvSeries else TvType.Movie
 
             AbstractSubtitleEntities.SubtitleEntity(
                 idPrefix = this.idPrefix,
