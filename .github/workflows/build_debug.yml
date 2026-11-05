@@ -26,6 +26,12 @@ jobs:
       - name: Grant execute permission
         run: chmod +x gradlew
 
+      - name: Restore signing key
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
