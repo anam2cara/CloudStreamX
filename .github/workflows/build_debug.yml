@@ -32,11 +32,13 @@ jobs:
         run: |
           mkdir -p ~/.android
           echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+      - name: Check signing key
+        run: keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep SHA256
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
       - name: Build Debug APK
-        run: ./gradlew assemblePrereleaseDebug
+        run: ./gradlew assemblePrereleaseDebug --no-build-cache
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
