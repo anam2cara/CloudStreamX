@@ -704,6 +704,12 @@ class CS3IPlayer : IPlayer {
     companion object {
         private const val CRONET_TIMEOUT_MS = 15_000
 
+        // Share a fixed-size daemon pool across Cronet media sources. This avoids
+        // creating an unmanaged executor for every source opened by the player.
+        private val cronetCallbackExecutor = Executors.newFixedThreadPool(4) { runnable ->
+            Thread(runnable, "CloudStreamX-Cronet").apply { isDaemon = true }
+        }
+
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
          * 1. Cpu time/Startup time
@@ -806,7 +812,7 @@ class CS3IPlayer : IPlayer {
             // https://gist.github.com/ShivamKumarJha/3c8398b47053ae05112d2a8f8b5de531
             return try {
                 val cacheDirectory = File(context.cacheDir, "CronetEngine")
-                cacheDirectory.deleteRecursively()
+                // Preserve Cronet's on-disk HTTP cache across engine recreation.
                 if (!cacheDirectory.exists()) {
                     cacheDirectory.mkdirs()
                 }
@@ -846,7 +852,7 @@ class CS3IPlayer : IPlayer {
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetCallbackExecutor)
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
