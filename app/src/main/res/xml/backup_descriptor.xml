@@ -1,3 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- The passphrase is wrapped by a device-local Android Keystore key and cannot be migrated. -->
+    <exclude domain="sharedpref" path="cloudstreamx_secure_backup.xml" />
 </full-backup-content>
