@@ -380,8 +380,11 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
-        val allowedLanguage = normalizeAllowedAudioLanguage(trackLanguage)
-        preferredAudioTrackLanguage = allowedLanguage
+        // Only Hindi and Tamil are blocked. A request for any other language remains valid.
+        if (isBlockedAudioLanguage(trackLanguage)) return
+
+        val preferredLanguage = normalizeAudioLanguage(trackLanguage)
+        preferredAudioTrackLanguage = preferredLanguage
         id?.let { trackId ->
             val trackFormatIndex = formatIndex ?: 0
             exoPlayer?.currentTracks?.groups
@@ -408,12 +411,12 @@ class CS3IPlayer : IPlayer {
                 }
         }
 
-        // Never fall back to an audio language outside English or Japanese.
         val parameters = exoPlayer?.trackSelectionParameters?.buildUpon() ?: return
-        exoPlayer?.trackSelectionParameters = if (allowedLanguage != null) {
-            parameters.setPreferredAudioLanguage(allowedLanguage).build()
+        exoPlayer?.trackSelectionParameters = if (preferredLanguage != null) {
+            parameters.setPreferredAudioLanguage(preferredLanguage).build()
         } else {
-            parameters.setPreferredAudioLanguages("ja", "en").build()
+            // Clear the old English/Japanese preference instead of enforcing an allow-list.
+            parameters.setPreferredAudioLanguages().build()
         }
     }
 
@@ -434,42 +437,38 @@ class CS3IPlayer : IPlayer {
         }
     }
 
-    private fun normalizeAllowedAudioLanguage(language: String?): String? {
+    private fun normalizeAudioLanguage(language: String?): String? {
         val normalized = language?.trim()?.lowercase()?.replace('_', '-') ?: return null
-        return when {
-            normalized == "en" || normalized == "eng" || normalized == "english" ||
-                normalized.startsWith("en-") -> "en"
-            normalized == "ja" || normalized == "jpn" || normalized == "japanese" ||
-                normalized.startsWith("ja-") -> "ja"
-            else -> null
+        if (normalized.isBlank()) return null
+        return when (normalized) {
+            "eng", "english" -> "en"
+            "jpn", "japanese", "jap" -> "ja"
+            "hin", "hindi" -> "hi"
+            "tam", "tamil" -> "ta"
+            else -> normalized
         }
+    }
+
+    private fun isBlockedAudioLanguage(language: String?): Boolean {
+        if (language.isNullOrBlank()) return false
+        val normalized = language.trim().lowercase().replace('_', '-')
+        val baseLanguage = normalized.substringBefore('-')
+        return baseLanguage in setOf("hi", "hin", "ta", "tam") ||
+            Regex("""(^|[^a-z])(hindi|tamil)([^a-z]|$)""").containsMatchIn(normalized) ||
+            Regex("""\b(hi|hin|ta|tam)[-_ ]?(dub|dubbed|audio|track)\b""")
+                .containsMatchIn(normalized)
     }
 
     private fun Format.isAllowedAudioTrack(): Boolean {
-        val metadata = listOfNotNull(language, label, id)
-            .joinToString(" ")
-            .lowercase()
-
-        fun hasToken(vararg tokens: String): Boolean =
-            tokens.any { token ->
-                Regex("""(?<![a-z])${Regex.escape(token)}(?![a-z])""")
-                    .containsMatchIn(metadata)
-            }
-
-        // Reject tracks explicitly marked with any unsupported language, including mixed labels.
-        if (hasToken("ta", "tam", "tamil", "hi", "hin", "hindi")) return false
-
-        return normalizeAllowedAudioLanguage(language) != null ||
-            hasToken("en", "eng", "english", "ja", "jpn", "japanese", "jap")
+        // Unknown language metadata stays allowed; only Hindi and Tamil are filtered.
+        return !isBlockedAudioLanguage(language) &&
+            !isBlockedAudioLanguage(label) &&
+            !isBlockedAudioLanguage(id)
     }
 
     private fun Format.audioPreferenceRank(): Int {
-        return when {
-            normalizeAllowedAudioLanguage(language) == "ja" ||
-                Regex("""(?<![a-z])(?:ja|jpn|japanese|jap)(?![a-z])""")
-                    .containsMatchIn(listOfNotNull(label, id).joinToString(" ").lowercase()) -> 0
-            else -> 1
-        }
+        val preferred = normalizeAudioLanguage(preferredAudioTrackLanguage)
+        return if (preferred != null && normalizeAudioLanguage(language) == preferred) 0 else 1
     }
 
     private fun Format.toAudioTrack(formatIndex: Int?): AudioTrack {
@@ -704,8 +703,7 @@ class CS3IPlayer : IPlayer {
     companion object {
         private const val CRONET_TIMEOUT_MS = 15_000
 
-        // Share a fixed-size daemon pool across Cronet media sources. This avoids
-        // creating an unmanaged executor for every source opened by the player.
+        // Share a fixed-size daemon pool across Cronet media sources.
         private val cronetCallbackExecutor = Executors.newFixedThreadPool(4) { runnable ->
             Thread(runnable, "CloudStreamX-Cronet").apply { isDaemon = true }
         }
@@ -924,7 +922,6 @@ class CS3IPlayer : IPlayer {
                 // This will not force higher quality videos to fail
                 // but will make the m3u8 pick the correct preferred
                 .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight ?: Int.MAX_VALUE)
-                .setPreferredAudioLanguages("ja", "en")
                 .build()
             return trackSelector
         }
@@ -1847,17 +1844,25 @@ class CS3IPlayer : IPlayer {
      * @param audioTracks List of audio tracks from ExtractorLink
      * @return List of MediaSource for audio tracks
      */
+    private fun isTamilOrHindiDubAudioUrl(url: String): Boolean {
+        val normalized = url.lowercase()
+        return Regex("""(^|[^a-z])(tamil|hindi)([^a-z]|$)""").containsMatchIn(normalized) ||
+            Regex("""(?:^|[/_.?&=-])(tam|hin)(?:[-_.?&=]|$)""").containsMatchIn(normalized)
+    }
+
     private fun getAudioSources(
         audioTracks: List<AudioFile>,
         interceptor: Interceptor?,
     ): List<MediaSource> {
-        return audioTracks.mapNotNull { audio ->
+        return audioTracks.filterNot { audio ->
+            isTamilOrHindiDubAudioUrl(audio.url)
+        }.mapNotNull { audio ->
             try {
                 val mediaItem = getMediaItem(MimeTypes.AUDIO_UNKNOWN, audio.url)
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
                 DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
+                Log.e(TAG, "Failed to create audio source for " + audio.url + ": " + e.message)
                 null
             }
         }
