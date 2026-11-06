@@ -465,7 +465,7 @@ class CS3IPlayer : IPlayer {
         val value = language.trim().lowercase()
         return audioLanguageCodes(value).any { it in blockedAudioLanguageCodes } ||
             Regex("""(^|[^a-z])(hindi|tamil)([^a-z]|$)""").containsMatchIn(value) ||
-            Regex("""\\b(hi|hin|ta|tam)[-_ ]?(dub|dubbed|audio|track)\\b""")
+            Regex("""\b(hi|hin|ta|tam)[-_ ]?(dub|dubbed|audio|track)\b""")
                 .containsMatchIn(value)
     }
 
