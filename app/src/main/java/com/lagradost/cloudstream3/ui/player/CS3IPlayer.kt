@@ -409,17 +409,8 @@ class CS3IPlayer : IPlayer {
             ?: return
     }
 
-    private val blockedAudioLanguageCodes = setOf(
-        "hi", "hin", "ta", "tam",
-        "bn", "ben", "gu", "guj",
-        "kn", "kan", "ml", "mal",
-        "mr", "mar", "ne", "nep",
-        "or", "ori", "pa", "pan",
-        "sd", "snd", "te", "tel",
-        "ur", "urd", "as", "asm",
-        "kok", "ks", "kas", "mai",
-        "mni", "sat", "doi", "brx", "sa", "san"
-    )
+    // Hanya trek Hindi dan Tamil yang diblokir. Bahasa India lainnya tetap diizinkan.
+    private val blockedAudioLanguageCodes = setOf("hi", "hin", "ta", "tam")
 
     private fun audioLanguageCodes(language: String?): Set<String> {
         if (language.isNullOrBlank()) return emptySet()
@@ -468,11 +459,28 @@ class CS3IPlayer : IPlayer {
             .takeIf { it.isNotBlank() }
     }
 
-    private fun isAllowedAudioLanguage(language: String?): Boolean {
-        // Metadata bahasa kosong tidak otomatis diblokir karena media tertentu
-        // memang tidak menyediakan metadata trek yang valid.
-        if (language.isNullOrBlank()) return true
-        return audioLanguageCodes(language).none { it in blockedAudioLanguageCodes }
+    private fun isBlockedAudioLanguage(language: String?): Boolean {
+        if (language.isNullOrBlank()) return false
+
+        val value = language.trim().lowercase()
+        return audioLanguageCodes(value).any { it in blockedAudioLanguageCodes } ||
+            Regex("""(^|[^a-z])(hindi|tamil)([^a-z]|$)""").containsMatchIn(value) ||
+            Regex("""\\b(hi|hin|ta|tam)[-_ ]?(dub|dubbed|audio|track)\\b""")
+                .containsMatchIn(value)
+    }
+
+    private fun isAllowedAudioLanguage(
+        language: String?,
+        label: String? = null
+    ): Boolean {
+        // Metadata yang tidak dikenal tetap diizinkan; hanya Hindi/Tamil yang diblokir.
+        return !isBlockedAudioLanguage(language) && !isBlockedAudioLanguage(label)
+    }
+
+    private fun isTamilOrHindiDubAudioUrl(url: String): Boolean {
+        val normalized = url.lowercase()
+        return Regex("""(^|[^a-z])(tamil|hindi)([^a-z]|$)""").containsMatchIn(normalized) ||
+            Regex("""(?:^|[/_.?&=-])(tam|hin)(?:[-_.?&=]|$)""").containsMatchIn(normalized)
     }
     private fun getAllowedAudioTrack(
         groups: List<Tracks.Group>,
@@ -488,15 +496,11 @@ class CS3IPlayer : IPlayer {
                     Triple(group.mediaTrackGroup, index, group.mediaTrackGroup.getFormat(index))
                 }
             }
-            .filter { (_, _, format) -> isAllowedAudioLanguage(format.language) }
+            .filter { (_, _, format) -> isAllowedAudioLanguage(format.language, format.label) }
             .sortedBy { (_, _, format) ->
-                val languageCode = normalizeAudioLanguageCode(format.language)
-                when {
-                    preferredBase != null && languageCode == preferredBase -> 0
-                    languageCode == "en" -> 1
-                    languageCode == "ja" -> 2
-                    else -> 3
-                }
+                if (preferredBase != null &&
+                    normalizeAudioLanguageCode(format.language) == preferredBase
+                ) 0 else 1
             }
             .firstOrNull()
     }
@@ -508,22 +512,38 @@ class CS3IPlayer : IPlayer {
         val selectedAllowed = audioGroups.any { group ->
             (0 until group.mediaTrackGroup.length).any { index ->
                 group.isTrackSelected(index) &&
-                    isAllowedAudioLanguage(group.mediaTrackGroup.getFormat(index).language)
+                    isAllowedAudioLanguage(
+                        group.mediaTrackGroup.getFormat(index).language,
+                        group.mediaTrackGroup.getFormat(index).label
+                    )
             }
         }
         if (selectedAllowed) return
 
-        val allowed = getAllowedAudioTrack(player.currentTracks.groups) ?: return
-        val (trackGroup, trackIndex, _) = allowed
-
-        player.trackSelectionParameters = player.trackSelectionParameters
+        val builder = player.trackSelectionParameters
             .buildUpon()
             .clearOverridesOfType(TRACK_TYPE_AUDIO)
+        val allowed = getAllowedAudioTrack(player.currentTracks.groups)
+
+        if (allowed == null) {
+            // Jika hanya ada trek Hindi/Tamil, nonaktifkan audio agar trek tersebut tidak diputar.
+            player.trackSelectionParameters = builder
+                .setTrackTypeDisabled(TRACK_TYPE_AUDIO, true)
+                .build()
+            return
+        }
+
+        val (trackGroup, trackIndex, _) = allowed
+        player.trackSelectionParameters = builder
+            .setTrackTypeDisabled(TRACK_TYPE_AUDIO, false)
             .setOverrideForType(TrackSelectionOverride(trackGroup, trackIndex))
             .build()
     }
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
-        if (trackLanguage != null && !isAllowedAudioLanguage(trackLanguage)) return
+        if (trackLanguage != null && !isAllowedAudioLanguage(trackLanguage)) {
+            enforceAllowedAudioTrack()
+            return
+        }
         preferredAudioTrackLanguage = trackLanguage
         id?.let { trackId ->
             val normalizedTrackId = trackId.stripTrackId()
@@ -533,7 +553,7 @@ class CS3IPlayer : IPlayer {
                     (0 until group.mediaTrackGroup.length).firstNotNullOfOrNull { index ->
                         val format = group.mediaTrackGroup.getFormat(index)
                         if (format.id?.stripTrackId() == normalizedTrackId &&
-                            isAllowedAudioLanguage(format.language)
+                            isAllowedAudioLanguage(format.language, format.label)
                         ) TrackSelectionOverride(group.mediaTrackGroup, index) else null
                     }
                 }
@@ -615,7 +635,7 @@ class CS3IPlayer : IPlayer {
         val audioTracks = allTrackGroups.filter { it.type == TRACK_TYPE_AUDIO }
             .flatMap { group ->
                 group.getFormats()
-                    .filter { (format, _) -> isAllowedAudioLanguage(format.language) }
+                    .filter { (format, _) -> isAllowedAudioLanguage(format.language, format.label) }
                     .map { (format, formatIndex) ->
                     val audioTrack = format.toAudioTrack(formatIndex)
                     if (group.isTrackSelected(formatIndex)) {
@@ -1984,7 +2004,10 @@ class CS3IPlayer : IPlayer {
         audioTracks: List<AudioFile>,
         interceptor: Interceptor?,
     ): List<MediaSource> {
-        return audioTracks.mapNotNull { audio ->
+        return audioTracks.filterNot { audio ->
+            // AudioFile hanya menyediakan URL dan header; gunakan petunjuk bahasa pada URL.
+            isTamilOrHindiDubAudioUrl(audio.url)
+        }.mapNotNull { audio ->
             try {
                 val mediaItem = getMediaItem(MimeTypes.AUDIO_UNKNOWN, audio.url)
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
