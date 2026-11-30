@@ -103,6 +103,16 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
     protected var subtitleDelay
         set(value) = try {
             player.setSubtitleOffset(-value)
+
+            val key = getSubtitleDelayStorageKey()
+            val ctx = context
+            if (key != null && ctx != null) {
+                PreferenceManager.getDefaultSharedPreferences(ctx)
+                    .edit()
+                    .putLong(key, value)
+                    .apply()
+            }
+            Unit
         } catch (e: Exception) {
             logError(e)
         }
@@ -112,6 +122,24 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
             logError(e)
             0L
         }
+
+    protected open fun getSubtitleDelayStorageKey(): String? = null
+
+    protected fun restoreSubtitleDelayForCurrentContent() {
+        val ctx = context ?: return
+        val key = getSubtitleDelayStorageKey()
+        val savedDelay = if (key == null) {
+            0L
+        } else {
+            PreferenceManager.getDefaultSharedPreferences(ctx).getLong(key, 0L)
+        }
+
+        try {
+            player.setSubtitleOffset(-savedDelay)
+        } catch (e: Exception) {
+            logError(e)
+        }
+    }
 
     private var isShowingEpisodeOverlay: Boolean = false
     private var previousPlayStatus: Boolean = false
@@ -553,7 +581,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
             subtitleOffsetInput.text =
                 Editable.Factory.getInstance()?.newEditable(currentOffset.toString())
 
-            val subtitles = player.getSubtitleCues().toMutableList()
+            var subtitles = player.getSubtitleCues().toMutableList()
 
             subtitleOffsetRecyclerview.isVisible = subtitles.isNotEmpty()
             noSubtitlesLoadedNotice.isVisible = subtitles.isEmpty()
@@ -569,6 +597,35 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 }
 
             subtitleOffsetRecyclerview.adapter = subtitleAdapter
+
+            // Refresh cues briefly because decoder reset/seek can temporarily return an empty cache.
+            var cueRefreshAttempts = 0
+            val cueRefreshRunnable = object : Runnable {
+                override fun run() {
+                    if (!dialog.isShowing || cueRefreshAttempts >= 20) return
+
+                    val freshCues = player.getSubtitleCues()
+                    if (freshCues.isNotEmpty() && freshCues != subtitles) {
+                        subtitles = freshCues.toMutableList()
+                        subtitleOffsetRecyclerview.isVisible = true
+                        noSubtitlesLoadedNotice.isVisible = false
+                        subtitleAdapter?.submitList(subtitles)
+
+                        val position = (player.getPosition() ?: 0L) - currentOffset
+                        subtitleAdapter?.getLatestActiveItem(position)?.let {
+                            subtitleOffsetRecyclerview.scrollToPosition(it)
+                        }
+                    }
+
+                    cueRefreshAttempts++
+                    if (cueRefreshAttempts < 20 && dialog.isShowing) {
+                        binding.root.postDelayed(this, 150L)
+                    }
+                }
+            }
+
+            binding.root.postDelayed(cueRefreshRunnable, 150L)
+
             // Prevent flashing changes when changing items
             (subtitleOffsetRecyclerview.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations =
                 false
@@ -599,6 +656,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
             }
 
             dialog.setOnDismissListener {
+                binding.root.removeCallbacks(cueRefreshRunnable)
                 selectSubtitlesDialog = null
                 activity?.hideSystemUI()
             }
@@ -1110,7 +1168,17 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         val view = binding.root
         // init variables
         setPlayBackSpeed(DataStoreHelper.playBackSpeed)
-        savedInstanceState?.getLong(SUBTITLE_DELAY_BUNDLE_KEY)?.let {
+        val delayKey = getSubtitleDelayStorageKey()
+        val restoredDelay = if (delayKey != null) {
+            PreferenceManager.getDefaultSharedPreferences(view.context)
+                .getLong(delayKey, 0L)
+        } else {
+            savedInstanceState
+                ?.takeIf { it.containsKey(SUBTITLE_DELAY_BUNDLE_KEY) }
+                ?.getLong(SUBTITLE_DELAY_BUNDLE_KEY)
+        }
+
+        restoredDelay?.let {
             subtitleDelay = it
         }
 

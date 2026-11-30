@@ -1198,6 +1198,19 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         enableEdgeToEdgeCompat()
         setNavigationBarColorCompat(R.attr.primaryGrayBackground)
         updateLocale()
+        supportFragmentManager.fragmentFactory =
+            object : androidx.fragment.app.FragmentFactory() {
+                override fun instantiate(
+                    classLoader: ClassLoader,
+                    className: String
+                ): androidx.fragment.app.Fragment {
+                    return if (className == "com.phisher98.settings.SettingsFragment") {
+                        com.lagradost.cloudstream3.ui.settings.SettingsFragment()
+                    } else {
+                        super.instantiate(classLoader, className)
+                    }
+                }
+            }
         super.onCreate(savedInstanceState)
         try {
             if (isCastApiAvailable()) {

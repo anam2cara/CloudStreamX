@@ -242,6 +242,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json) // JSON Parser
 
     // Design & UI
+    implementation("androidx.compose.material3:material3:1.4.0") // CsKit binary compatibility
     implementation(libs.preference.ktx)
     implementation(libs.material)
     implementation(libs.constraintlayout)

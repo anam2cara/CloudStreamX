@@ -792,4 +792,8 @@
     </plurals>
     <string name="player_is_live">Live</string>
 
+    <string name="player_subtitle_season_format">Season %1$d</string>
+    <string name="player_subtitle_episode_format">Episode %1$d</string>
+    <string name="player_subtitle_season_picker_title">Select season</string>
+    <string name="player_subtitle_episode_picker_title">Select episode</string>
 </resources>

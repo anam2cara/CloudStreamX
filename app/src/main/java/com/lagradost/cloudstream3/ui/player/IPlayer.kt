@@ -63,6 +63,7 @@ data class PositionEvent(
 data class ErrorEvent(
     val error: Throwable,
     override val source: PlayerEventSource = PlayerEventSource.Player,
+    val allowFallback: Boolean = true,
 ) : PlayerEvent()
 
 /** Event when timestamps appear, null when it should disappear */

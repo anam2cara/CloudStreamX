@@ -46,6 +46,7 @@ const val RESULT_FAVORITES_STATE_DATA = "result_favorites_state_data"
 const val RESULT_RESUME_WATCHING = "result_resume_watching_2" // changed due to id changes
 const val RESULT_RESUME_WATCHING_OLD = "result_resume_watching"
 const val RESULT_RESUME_WATCHING_HAS_MIGRATED = "result_resume_watching_migrated"
+const val RESULT_LAST_USED_SERVER = "result_last_used_server"
 const val RESULT_EPISODE = "result_episode"
 const val RESULT_SEASON = "result_season"
 const val RESULT_DUB = "result_dub"
@@ -565,6 +566,52 @@ object DataStoreHelper {
             "$currentAccount/$RESULT_RESUME_WATCHING_OLD",
             id.toString(),
         )
+    }
+
+    data class LastUsedServer(
+        @JsonProperty("source") val source: String,
+        @JsonProperty("name") val name: String,
+        @JsonProperty("type") val type: String,
+        @JsonProperty("quality") val quality: Int,
+    )
+
+    private fun lastUsedServerKey(episode: ResultEpisode): String =
+        "${episode.apiName}:${episode.parentId}:${episode.id}"
+
+    fun setLastUsedServer(episode: ResultEpisode, link: ExtractorLink?) {
+        if (link == null) return
+
+        val serverName = link.name.trim()
+        if (serverName.startsWith("http://", ignoreCase = true) ||
+            serverName.startsWith("https://", ignoreCase = true)
+        ) return
+
+        setKey(
+            "$currentAccount/$RESULT_LAST_USED_SERVER",
+            lastUsedServerKey(episode),
+            LastUsedServer(
+                source = link.source,
+                name = serverName,
+                type = link.type.name,
+                quality = link.quality,
+            )
+        )
+    }
+
+    fun getLastUsedServer(episode: ResultEpisode): LastUsedServer? = getKey(
+        "$currentAccount/$RESULT_LAST_USED_SERVER",
+        lastUsedServerKey(episode),
+    )
+
+    fun matchesLastUsedServer(
+        saved: LastUsedServer,
+        link: ExtractorLink,
+        matchQuality: Boolean
+    ): Boolean {
+        return saved.source.equals(link.source, ignoreCase = true) &&
+            saved.name.equals(link.name.trim(), ignoreCase = true) &&
+            saved.type == link.type.name &&
+            (!matchQuality || saved.quality == link.quality)
     }
 
     fun setBookmarkedData(id: Int?, data: BookmarkedData) {

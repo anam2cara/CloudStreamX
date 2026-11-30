@@ -201,6 +201,14 @@ class ExtensionsFragment : BaseFragment<FragmentExtensionsBinding>(
                     val urls = extensionViewModel.repositories.value?.toList() ?: emptyList()
                     pluginViewModel.handlePluginAction(activity, urls, it, false)
                 }
+
+            attachPluginSwipe { plugin ->
+                val urls = extensionViewModel.repositories.value?.toList()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: listOf(plugin.repositoryData)
+
+                pluginViewModel.requestHidePlugin(activity, urls, plugin)
+            }
         }
 
         observe(pluginViewModel.filteredPlugins) { (scrollToTop, list) ->

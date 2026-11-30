@@ -2547,8 +2547,10 @@ fun Episode.addDate(date: String?, format: String = "yyyy-MM-dd") {
                 var components: DateTimeComponents? = null
                 var lastError: Throwable? = null
                 for (candidate in candidateFormats) {
-                    val fmt = DateTimeComponents.Format { byUnicodePattern(candidate) }
-                    val result = runCatching { DateTimeComponents.parse(date, fmt) }
+                    val result = runCatching {
+                        val fmt = DateTimeComponents.Format { byUnicodePattern(candidate) }
+                        DateTimeComponents.parse(date, fmt)
+                    }
                     if (result.isSuccess) {
                         components = result.getOrNull()
                         break
@@ -2570,7 +2572,18 @@ fun Episode.addDate(date: String?, format: String = "yyyy-MM-dd") {
                     .recoverCatching { parsedComponents.toLocalDateTime().toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds() }
                     .getOrElse { parsedComponents.toLocalDate().atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds() }
             }
-    }.onFailure { logError(it) }.getOrNull()
+    }.onFailure { error ->
+        if (format.contains("MMM", ignoreCase = true)) {
+            logError(
+                IllegalArgumentException(
+                    "addDate diagnostic: date=[$date], format=[$format]",
+                    error
+                )
+            )
+        } else {
+            logError(error)
+        }
+    }.getOrNull()
 }
 
 @Prerelease

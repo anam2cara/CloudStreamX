@@ -47,13 +47,18 @@ class SubtitleRepo(override val api: SubtitleAPI) : AuthRepo(api) {
         if (cached != null) return@runCatching cached
 
         val returnValue = api.resource(freshAuth(), data)
-        resourceCache.withLock {
-            val add = SavedResourceResponse(unixTime, returnValue, data)
-            if (resourceCache.size > CACHE_SIZE) {
-                resourceCache[resourceCacheIndex] = add // rolling cache
-                resourceCacheIndex = (resourceCacheIndex + 1) % CACHE_SIZE
-            } else {
-                resourceCache.add(add)
+
+        // Cache only usable resource responses. Empty results can be caused
+        // by missing authentication or transient provider failures.
+        if (returnValue.getSubtitles().isNotEmpty()) {
+            resourceCache.withLock {
+                val add = SavedResourceResponse(unixTime, returnValue, data)
+                if (resourceCache.size > CACHE_SIZE) {
+                    resourceCache[resourceCacheIndex] = add // rolling cache
+                    resourceCacheIndex = (resourceCacheIndex + 1) % CACHE_SIZE
+                } else {
+                    resourceCache.add(add)
+                }
             }
         }
         returnValue

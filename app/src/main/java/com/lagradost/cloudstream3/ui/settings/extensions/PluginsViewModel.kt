@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.ui.settings.extensions
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.util.Log
 import android.widget.Toast
@@ -17,6 +18,7 @@ import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.mvvm.launchSafe
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.PluginManager.getPluginPath
+import com.lagradost.cloudstream3.plugins.HiddenPluginStore
 import com.lagradost.cloudstream3.plugins.PluginWrapper
 import com.lagradost.cloudstream3.plugins.RepositoryManager
 import com.lagradost.cloudstream3.utils.txt
@@ -95,7 +97,11 @@ class PluginsViewModel : ViewModel() {
                 val plugins = getPlugins(repository)
 
                 plugins.filter { pluginWrapper ->
-                    !isDownloaded(
+                    !HiddenPluginStore.isHidden(
+                        activity,
+                        repository.url,
+                        pluginWrapper.plugin.internalName
+                    ) && !isDownloaded(
                         activity,
                         pluginWrapper.plugin.internalName,
                         repository.url
@@ -200,6 +206,101 @@ class PluginsViewModel : ViewModel() {
                 updatePluginListPrivate(activity, repositoryUrls)
     }
 
+    fun requestHidePlugin(
+        activity: Activity?,
+        repositoryUrls: List<RepositoryData>,
+        pluginWrapper: PluginWrapper
+    ) {
+        val host = activity ?: return
+        if (host.isFinishing) return
+
+        val repository = pluginWrapper.repositoryData
+        val metadata = pluginWrapper.plugin
+
+        AlertDialog.Builder(host)
+            .setTitle("Hapus plugin?")
+            .setMessage(
+                "Plugin ${metadata.name} akan dihapus dari daftar repository. " +
+                    "Jika sudah terpasang, instalasinya juga akan dihapus. " +
+                    "Plugin tidak akan muncul atau diunduh kembali saat pembaruan."
+            )
+            .setNegativeButton("BATAL", null)
+            .setPositiveButton("HAPUS") { _, _ ->
+                ioSafe {
+                    if (!HiddenPluginStore.hide(
+                            host,
+                            repository.url,
+                            metadata.internalName
+                        )
+                    ) {
+                        main {
+                            Toast.makeText(
+                                host,
+                                "Gagal menyimpan daftar plugin tersembunyi.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        return@ioSafe
+                    }
+
+                    val file = getPluginPath(
+                        host,
+                        metadata.internalName,
+                        repository.url
+                    )
+
+                    if (!PluginManager.deletePlugin(file)) {
+                        HiddenPluginStore.unhide(
+                            host,
+                            repository.url,
+                            metadata.internalName
+                        )
+                        main {
+                            Toast.makeText(
+                                host,
+                                "Plugin gagal dihapus.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        return@ioSafe
+                    }
+
+                    repositoryCache.remove(repository.url)
+
+                    updatePluginListPrivate(
+                        host,
+                        repositoryUrls.ifEmpty { listOf(repository) }
+                    )
+
+                    main {
+                        Toast.makeText(
+                            host,
+                            "Plugin berhasil dihapus dan disembunyikan.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    fun restoreHiddenPlugins(context: Context, repository: RepositoryData) = ioSafe {
+        val restored = HiddenPluginStore.restoreRepository(context, repository.url)
+
+        repositoryCache.remove(repository.url)
+        updatePluginListPrivate(context, listOf(repository))
+
+        main {
+            val message = if (restored > 0) {
+                "$restored plugin dipulihkan."
+            } else {
+                "Tidak ada plugin tersembunyi."
+            }
+
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private suspend fun updatePluginListPrivate(context: Context, repositories: List<RepositoryData>) {
         val isAdult = PreferenceManager.getDefaultSharedPreferences(context)
             .getStringSet(context.getString(R.string.prefer_media_type_key), emptySet())
@@ -209,7 +310,13 @@ class PluginsViewModel : ViewModel() {
             getPlugins(repositoryUrl)
         }
 
-        val list = plugins.filter {
+        val list = plugins.filterNot {
+            HiddenPluginStore.isHidden(
+                context,
+                it.repositoryData.url,
+                it.plugin.internalName
+            )
+        }.filter {
             // Show all non-nsfw plugins or all if nsfw is enabled
             it.plugin.tvTypes?.contains(TvType.NSFW.name) != true || isAdult
         }.map { plugin ->

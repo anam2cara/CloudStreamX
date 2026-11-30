@@ -13,6 +13,7 @@ import com.lagradost.cloudstream3.mvvm.safeApiCall
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper.getLinkPriority
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
+import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageName
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.videoskip.SkipAPI
@@ -277,12 +278,77 @@ class PlayerGeneratorViewModel : ViewModel() {
     /**
      * If duplicate nothing will happen
      * */
-    fun addSubtitles(file: Set<SubtitleData>) {
-        val validFile = file.filter(::isValidSubtitle)
-        if (validFile.isNotEmpty())
+    fun addSubtitles(
+        file: Set<SubtitleData>,
+        bypassLanguageFilter: Boolean = false,
+    ) {
+        val validFile = if (bypassLanguageFilter) {
+            file
+        } else {
+            file.filter(::isValidSubtitle)
+        }
+
+        if (validFile.isNotEmpty()) {
             modifyState {
                 add(validFile)
             }
+        }
+    }
+
+    private fun internetSubtitleLanguageKey(subtitle: SubtitleData): String? {
+        val raw = (
+            subtitle.getIETF_tag()
+                ?: subtitle.languageCode
+                ?: subtitle.originalName
+            ).trim().lowercase()
+
+        val primary = raw.substringBefore("-").substringBefore("_")
+
+        return when {
+            primary in setOf("en", "eng") || raw.startsWith("english") -> "en"
+            primary in setOf("id", "ind") ||
+                raw.startsWith("indones") ||
+                raw.startsWith("bahasa indonesia") -> "id"
+            else -> null
+        }
+    }
+
+    /**
+     * Replaces only the selected English/Indonesian online subtitle slots.
+     * At most one URL subtitle per language is retained.
+     */
+    fun replaceInternetSubtitles(file: Set<SubtitleData>) {
+        val selectedByLanguage = file
+            .filter { it.origin == SubtitleOrigin.URL }
+            .groupBy(::internetSubtitleLanguageKey)
+            .filterKeys { it != null }
+            .values
+            .mapNotNull { it.firstOrNull() }
+            .toSet()
+
+        if (selectedByLanguage.isEmpty()) return
+
+        val selectedLanguages = selectedByLanguage
+            .mapNotNull(::internetSubtitleLanguageKey)
+            .toSet()
+
+        modifyState {
+            val retained = subtitles.filterNot { existing ->
+                existing.origin == SubtitleOrigin.URL &&
+                    internetSubtitleLanguageKey(existing) in selectedLanguages
+            }.toSet()
+
+            copy(subtitles = (retained + selectedByLanguage).toPersistentSet())
+        }
+    }
+
+    fun removeSubtitle(subtitle: SubtitleData) {
+        if (subtitle.origin != SubtitleOrigin.URL) return
+        if (subtitle !in state.subtitles) return
+
+        modifyState {
+            copy(subtitles = subtitles.remove(subtitle))
+        }
     }
 
     private var currentJob: Job? = null
@@ -328,8 +394,12 @@ class PlayerGeneratorViewModel : ViewModel() {
             return true
         }
 
+        val subtitleLanguageName = subtitle.getIETF_tag()
+            ?.let { fromTagToEnglishLanguageName(it) }
+
         return langFilterList.any { lang ->
-            subtitle.originalName.contains(lang, ignoreCase = true)
+            subtitle.originalName.contains(lang, ignoreCase = true) ||
+                subtitleLanguageName?.equals(lang, ignoreCase = true) == true
         }
     }
 

@@ -283,7 +283,13 @@ object PluginManager {
 
         val onlinePlugins = urls.toList().amap {
             getRepoPlugins(it) ?: emptyList()
-        }.flatten().distinctBy { it.plugin.url }
+        }.flatten().filterNot { onlineData ->
+            HiddenPluginStore.isHidden(
+                activity,
+                onlineData.repositoryData.url,
+                onlineData.plugin.internalName
+            )
+        }.distinctBy { it.plugin.url }
 
         // Iterates over all offline plugins, compares to remote repo and returns the plugins which are outdated
         val outdatedPlugins = getPluginsOnline().map { savedData ->
@@ -360,7 +366,13 @@ object PluginManager {
             ?: emptyArray()) + PREBUILT_REPOSITORIES
         val onlinePlugins = urls.toList().amap {
             getRepoPlugins(it)?.toList() ?: emptyList()
-        }.flatten().distinctBy { it.plugin.url }
+        }.flatten().filterNot {
+            HiddenPluginStore.isHidden(
+                activity,
+                it.repositoryData.url,
+                it.plugin.internalName
+            )
+        }.distinctBy { it.plugin.url }
 
         val providerLang = activity.getApiProviderLangSettings()
         //Log.i(TAG, "providerLang => ${providerLang.toJson()}")
@@ -842,7 +854,13 @@ object PluginManager {
             ?: emptyArray()) + PREBUILT_REPOSITORIES
         val onlinePlugins = urls.toList().amap {
             getRepoPlugins(it) ?: emptyList()
-        }.flatten().distinctBy { it.plugin.url }
+        }.flatten().filterNot { onlineData ->
+            HiddenPluginStore.isHidden(
+                activity,
+                onlineData.repositoryData.url,
+                onlineData.plugin.internalName
+            )
+        }.distinctBy { it.plugin.url }
 
         val allPlugins = getPluginsOnline().flatMap { savedData ->
             onlinePlugins

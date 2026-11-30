@@ -240,8 +240,10 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         //https://github.com/LagradOst/CloudStream-2/blob/ddd774ee66810137ff7bd65dae70bcf3ba2d2489/CloudStreamForms/CloudStreamForms/Script/MainChrome.cs#L388
         val subtitleParser = when {
             // "WEBVTT" can be hidden behind invisible characters not filtered by trim
-            trimmedText.substring(0, 10).contains("WEBVTT", ignoreCase = true) -> WebvttParser()
-            trimmedText.startsWith("<?xml version=\"", ignoreCase = true) -> TtmlParser()
+            trimmedText.take(10).contains("WEBVTT", ignoreCase = true) -> WebvttParser()
+            trimmedText.startsWith("<?xml", ignoreCase = true) ||
+                Regex("""<tt(?:\s|>)""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(trimmedText.take(2048)) -> TtmlParser()
             (trimmedText.startsWith(
                 "[Script Info]",
                 ignoreCase = true
@@ -282,7 +284,14 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
     }
 
     val currentSubtitleCues = mutableListOf<SubtitleCue>()
+    private val currentSubtitleCueSet = mutableSetOf<SubtitleCue>()
 
+    fun clearCachedCues() {
+        synchronized(currentSubtitleCues) {
+            currentSubtitleCues.clear()
+            currentSubtitleCueSet.clear()
+        }
+    }
 
     override fun parse(
         data: ByteArray,
@@ -296,13 +305,18 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
             val newCue =
                 CuesWithTiming(cue.cues, cue.startTimeUs, cue.durationUs)
 
-            // Do not apply the offset to the currentSubtitleCues as those are then used for sync subs
-            currentSubtitleCues.add(
-                SubtitleCue(
-                    newCue.startTimeUs / 1000,
-                    newCue.durationUs / 1000,
-                    newCue.cues.map { it.text.toString() })
+            // Do not apply the offset to cues used as subtitle sync references.
+            val subtitleCue = SubtitleCue(
+                newCue.startTimeUs / 1000,
+                newCue.durationUs / 1000,
+                newCue.cues.map { it.text.toString() }
             )
+
+            synchronized(currentSubtitleCues) {
+                if (currentSubtitleCueSet.add(subtitleCue)) {
+                    currentSubtitleCues.add(subtitleCue)
+                }
+            }
 
             // offset timing for the final
             val updatedCues =
@@ -316,8 +330,8 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         }
         Log.i(TAG, "Parse subtitle, current parser: $realDecoder")
         try {
-            val inputString = getStr(data).first
-            Log.i(TAG, "Subtitle preview: ${inputString.substring(0, 30)}")
+            val inputString = getStr(data.copyOfRange(offset, offset + length)).first
+            Log.i(TAG, "Subtitle preview: ${inputString.take(30)}")
             if (inputString.isNotBlank()) {
                 var str: String = trimStr(inputString)
                 realDecoder = realDecoder ?: getSubtitleParser(inputString)
@@ -339,8 +353,8 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
                 val array = str.toByteArray()
                 realDecoder?.parse(
                     array,
-                    minOf(array.size, offset),
-                    minOf(array.size, length),
+                    0,
+                    array.size,
                     outputOptions,
                     customOutput
                 )
@@ -356,7 +370,10 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
     }
 
     override fun reset() {
-        currentSubtitleCues.clear()
+        val cueCount = synchronized(currentSubtitleCues) {
+            currentSubtitleCues.size
+        }
+        Log.i(TAG, "RESET: preserving cached cues=$cueCount")
         super.reset()
     }
 }
@@ -384,8 +401,24 @@ class CustomSubtitleDecoderFactory : SubtitleDecoderFactory {
 
     private var latestDecoder: WeakReference<CustomDecoder>? = null
 
+    fun clearCachedCues() {
+        latestDecoder?.get()?.clearCachedCues()
+    }
+
     fun getSubtitleCues(): List<SubtitleCue>? {
-        return latestDecoder?.get()?.currentSubtitleCues
+        val decoder = latestDecoder?.get()
+        val cues = decoder?.currentSubtitleCues
+
+        Log.i(
+            "SubCueDiag",
+            "getSubtitleCues: decoderAlive=${decoder != null}, count=${cues?.size ?: -1}"
+        )
+
+        return cues?.let {
+            synchronized(it) {
+                it.toList()
+            }
+        }
     }
 
     /**

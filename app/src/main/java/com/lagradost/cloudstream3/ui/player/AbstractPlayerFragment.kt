@@ -112,6 +112,10 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
         playerHostView?.playerError(exception)
     }
 
+    override fun playerError(exception: Throwable, allowFallback: Boolean) {
+        playerHostView?.playerError(exception, allowFallback)
+    }
+
     /** Player fragments don't need system-bar padding adjustment by default. */
     override fun fixLayout(view: View) = Unit
 

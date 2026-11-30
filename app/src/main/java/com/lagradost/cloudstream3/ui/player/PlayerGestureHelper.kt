@@ -184,6 +184,8 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
 
     /** Monotonically-incremented token; cancels any pending single-tap runnable when a double-tap arrives. */
     private var doubleTapToken = 0
+    private var singleTapRunnable: Runnable? = null
+    private var singleTapRunnableView: View? = null
 
     /** Number of consecutive taps in the current double-tap window. */
     private var tapCount = 0
@@ -248,6 +250,64 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
 
     /** Called from [PlayerView.release]. */
     fun release() {
+        playerView.playerHolder?.setOnTouchListener(null)
+
+        cancelPendingSingleTap()
+        tapCount = 0
+        lastTouchEndTime = 0L
+        isCurrentTouchValid = false
+        currentTouchStart = null
+        currentTouchLast = null
+        currentTouchStartPlayerTime = null
+        currentTouchStartTime = null
+        currentTouchAction = null
+        currentLastTouchAction = null
+        uiShowingBeforeGesture = false
+        hasTriggeredSpeedUp = false
+
+        progressBarLeftHideRunnable?.let { runnable ->
+            playerView.playerProgressbarLeftHolder?.removeCallbacks(runnable)
+        }
+        progressBarLeftHideRunnable = null
+        playerView.playerProgressbarLeftHolder?.apply {
+            animate().cancel()
+            alpha = 1f
+            isVisible = false
+        }
+
+        progressBarRightHideRunnable?.let { runnable ->
+            playerView.playerProgressbarRightHolder?.removeCallbacks(runnable)
+        }
+        progressBarRightHideRunnable = null
+        playerView.playerProgressbarRightHolder?.apply {
+            animate().cancel()
+            alpha = 1f
+            isVisible = false
+        }
+
+        playerView.playerSpeedupButton?.apply {
+            animate().cancel()
+            clearAnimation()
+            alpha = 1f
+            isVisible = false
+        }
+
+        listOfNotNull(
+            playerView.playerRew,
+            playerView.playerFfwd,
+            playerView.exoRewText,
+            playerView.exoFfwdText,
+            playerView.playerRewHolder,
+            playerView.playerFfwdHolder,
+            playerView.playerPausePlay
+        ).forEach { view ->
+            view.clearAnimation()
+            view.animate().cancel()
+        }
+
+        videoOutline?.isVisible = false
+        videoOutline = null
+
         safe {
             brightnessOverlay?.let {
                 (it.parent as? ViewGroup)?.removeView(it)
@@ -983,7 +1043,7 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
         return if (!isLocked && timeSinceLast < DOUBLE_TAP_MINIMUM_TIME_BETWEEN) {
             /** Double-tap */
             tapCount++
-            doubleTapToken++ // cancel any pending single-tap runnable
+            cancelPendingSingleTap()
             if (doubleTapPauseEnabled) {
                 when {
                     x < viewWidth / 2f - (DOUBLE_TAP_PAUSE_PERCENTAGE * viewWidth) -> {
@@ -1003,14 +1063,34 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
         } else {
             /** Single tap (first tap, or too slow for double-tap) */
             tapCount = 0
-            val token = ++doubleTapToken
-            playerView.playerHolder?.postDelayed({
-                if (token == doubleTapToken) {
-                    onSingleTap()
+            cancelPendingSingleTap()
+            val token = doubleTapToken
+            val holder = playerView.playerHolder
+            if (holder != null) {
+                val runnable = Runnable {
+                    if (token == doubleTapToken) {
+                        singleTapRunnable = null
+                        singleTapRunnableView = null
+                        onSingleTap()
+                    }
                 }
-            }, DOUBLE_TAP_MINIMUM_TIME_BETWEEN)
+                singleTapRunnable = runnable
+                singleTapRunnableView = holder
+                holder.postDelayed(runnable, DOUBLE_TAP_MINIMUM_TIME_BETWEEN)
+            }
             false
         }
+    }
+
+    private fun cancelPendingSingleTap() {
+        doubleTapToken++
+        val runnable = singleTapRunnable
+        val target = singleTapRunnableView
+        if (runnable != null && target != null) {
+            target.removeCallbacks(runnable)
+        }
+        singleTapRunnable = null
+        singleTapRunnableView = null
     }
 
     /** Seek time helpers */

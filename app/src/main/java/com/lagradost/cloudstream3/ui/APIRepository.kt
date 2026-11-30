@@ -23,8 +23,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import com.lagradost.cloudstream3.ui.providerintelligence.ProviderCompletion
+import com.lagradost.cloudstream3.ui.providerintelligence.ProviderIdentity
+import com.lagradost.cloudstream3.ui.providerintelligence.ProviderMonitor
+import com.lagradost.cloudstream3.ui.providerintelligence.ProviderOperation
+import java.util.concurrent.atomic.AtomicInteger
 
 class APIRepository(val api: MainAPI) {
+    private val providerIdentity = ProviderIdentity.from(api)
     companion object {
         // 2 minute timeout to prevent bad extensions/extractors from hogging the resources
         // No real provider should take longer, so we hard kill them.
@@ -82,6 +88,19 @@ class APIRepository(val api: MainAPI) {
     val hasQuickSearch = api.hasQuickSearch
     val vpnStatus = api.vpnStatus
 
+    private suspend fun trackedGetMainPage(
+        page: Int,
+        request: MainPageRequest,
+    ): HomePageResponse? {
+        return ProviderMonitor.track(
+            identity = providerIdentity,
+            operation = ProviderOperation.GET_MAIN_PAGE,
+            resultCount = { if (it == null) 0 else 1 },
+        ) {
+            api.getMainPage(page, request)
+        }
+    }
+
     suspend fun load(url: String): Resource<LoadResponse> {
         return safeApiCall {
             withTimeout(getTimeout(api.loadTimeoutMs)) {
@@ -102,7 +121,12 @@ class APIRepository(val api: MainAPI) {
                 }
 
                 if (cached != null) return@withTimeout cached
-                api.load(fixedUrl)?.also { response ->
+                ProviderMonitor.track(
+                    identity = providerIdentity,
+                    operation = ProviderOperation.LOAD,
+                ) {
+                    api.load(fixedUrl) ?: throw ErrorLoadingException()
+                }.also { response ->
                     // Remove all blank tags as early as possible
                     response.tags = response.tags?.filter { it.isNotBlank() }
                     val add = SavedLoadResponse(unixTime, response, lookingForHash)
@@ -115,7 +139,7 @@ class APIRepository(val api: MainAPI) {
                             cache.add(add)
                         }
                     }
-                } ?: throw ErrorLoadingException()
+                }
             }
         }
     }
@@ -126,8 +150,13 @@ class APIRepository(val api: MainAPI) {
 
         return safeApiCall {
             withTimeout(getTimeout(api.searchTimeoutMs)) {
-                (api.search(query, page)
-                    ?: throw ErrorLoadingException())
+                ProviderMonitor.track(
+                    identity = providerIdentity,
+                    operation = ProviderOperation.SEARCH,
+                    resultCount = { it.items.size },
+                ) {
+                    api.search(query, page) ?: throw ErrorLoadingException()
+                }
                 //                .filter { typesActive.contains(it.type) }
             }
         }
@@ -139,10 +168,14 @@ class APIRepository(val api: MainAPI) {
 
         return safeApiCall {
             withTimeout(getTimeout(api.quickSearchTimeoutMs)) {
-                newSearchResponseList(
-                    api.quickSearch(query) ?: throw ErrorLoadingException(),
-                    false
-                )
+                val results = ProviderMonitor.track(
+                    identity = providerIdentity,
+                    operation = ProviderOperation.QUICK_SEARCH,
+                    resultCount = { it.size },
+                ) {
+                    api.quickSearch(query) ?: throw ErrorLoadingException()
+                }
+                newSearchResponseList(results, false)
             }
         }
     }
@@ -160,7 +193,7 @@ class APIRepository(val api: MainAPI) {
 
                 nameIndex?.let { api.mainPage.getOrNull(it) }?.let { data ->
                     listOf(
-                        api.getMainPage(
+                        trackedGetMainPage(
                             page,
                             MainPageRequest(data.name, data.data, data.horizontalImages)
                         )
@@ -173,7 +206,7 @@ class APIRepository(val api: MainAPI) {
                                 delay(api.sequentialMainPageDelay)
                             first = false
 
-                            api.getMainPage(
+                            trackedGetMainPage(
                                 page,
                                 MainPageRequest(data.name, data.data, data.horizontalImages)
                             )
@@ -182,7 +215,7 @@ class APIRepository(val api: MainAPI) {
                         with(CoroutineScope(coroutineContext)) {
                             api.mainPage.map { data ->
                                 async {
-                                    api.getMainPage(
+                                    trackedGetMainPage(
                                         page,
                                         MainPageRequest(data.name, data.data, data.horizontalImages)
                                     )
@@ -208,11 +241,40 @@ class APIRepository(val api: MainAPI) {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         if (isInvalidData(data)) return false // this makes providers cleaner
+        val linkCount = AtomicInteger(0)
+        val subtitleCount = AtomicInteger(0)
+
         return try {
-            withTimeout(getTimeout(api.loadLinksTimeoutMs)) {
-                api.loadLinks(data, isCasting, subtitleCallback, callback)
+            ProviderMonitor.track(
+                identity = providerIdentity,
+                operation = ProviderOperation.LOAD_LINKS,
+                resultCount = { linkCount.get() },
+                secondaryResultCount = { subtitleCount.get() },
+                completion = { succeeded, count ->
+                    when {
+                        !succeeded -> ProviderCompletion.UNSUCCESSFUL
+                        count == 0 -> ProviderCompletion.EMPTY_RESULT
+                        else -> ProviderCompletion.SUCCESS
+                    }
+                },
+            ) {
+                withTimeout(getTimeout(api.loadLinksTimeoutMs)) {
+                    api.loadLinks(
+                        data,
+                        isCasting,
+                        subtitleCallback = { subtitle ->
+                            subtitleCount.incrementAndGet()
+                            subtitleCallback(subtitle)
+                        },
+                        callback = { link ->
+                            linkCount.incrementAndGet()
+                            callback(link)
+                        },
+                    )
+                }
             }
         } catch (throwable: Throwable) {
+            if (throwable is kotlinx.coroutines.CancellationException) throw throwable
             logError(throwable)
             return false
         }

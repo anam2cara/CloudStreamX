@@ -31,6 +31,7 @@ import com.lagradost.cloudstream3.utils.UIHelper.toPx
 
 const val PLUGINS_BUNDLE_DATA = "data"
 const val PLUGINS_BUNDLE_LOCAL = "isLocal"
+private const val MENU_RESTORE_HIDDEN_PLUGINS = 90017
 
 class PluginsFragment : BaseFragment<FragmentPluginsBinding>(
     BaseFragment.BindingCreator.Inflate(FragmentPluginsBinding::inflate)
@@ -76,11 +77,27 @@ class PluginsFragment : BaseFragment<FragmentPluginsBinding>(
 
         setToolBarScrollFlags()
         setUpToolbar(repositoryData.name)
+
+        if (!isLocal) {
+            binding.settingsToolbar.menu?.add(
+                0,
+                MENU_RESTORE_HIDDEN_PLUGINS,
+                10,
+                "Pulihkan plugin tersembunyi"
+            )
+        }
         binding.settingsToolbar.apply {
             setOnMenuItemClickListener { menuItem ->
                 when (menuItem?.itemId) {
                     R.id.download_all -> {
                         PluginsViewModel.downloadAll(activity, repositoryData, pluginViewModel)
+                    }
+
+                    MENU_RESTORE_HIDDEN_PLUGINS -> {
+                        pluginViewModel.restoreHiddenPlugins(
+                            binding.root.context,
+                            repositoryData
+                        )
                     }
 
                     R.id.lang_filter -> {
@@ -163,6 +180,16 @@ class PluginsFragment : BaseFragment<FragmentPluginsBinding>(
                 PluginAdapter {
                     pluginViewModel.handlePluginAction(activity, listOf(repositoryData), it, isLocal)
                 }
+
+            if (!isLocal) {
+                attachPluginSwipe { plugin ->
+                    pluginViewModel.requestHidePlugin(
+                        activity,
+                        listOf(repositoryData),
+                        plugin
+                    )
+                }
+            }
         }
 
         if (isLayout(TV or EMULATOR)) {

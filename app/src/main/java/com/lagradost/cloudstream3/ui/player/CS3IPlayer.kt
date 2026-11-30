@@ -79,7 +79,6 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.CommonActivity.activity
 import com.lagradost.cloudstream3.ErrorLoadingException
-import com.lagradost.cloudstream3.MainActivity.Companion.deleteFileOnExit
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.USER_AGENT
@@ -136,6 +135,12 @@ const val toleranceAfterUs = 300_000L
 
 @OptIn(UnstableApi::class)
 class CS3IPlayer : IPlayer {
+    enum class CacheClearResult {
+        CLEARED,
+        PLAYER_ACTIVE,
+        ALREADY_RUNNING,
+        FAILED
+    }
     private var playerListener: Player.Listener? = null
     private var isPlaying = false
     private var exoPlayer: ExoPlayer? = null
@@ -167,6 +172,12 @@ class CS3IPlayer : IPlayer {
     private var currentLink: ExtractorLink? = null
     private var currentDownloadedFile: ExtractorUri? = null
     private var hasUsedFirstRender = false
+
+    private val startupTimeoutHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private var startupTimeoutRunnable: Runnable? = null
+    private var startupTimeoutGeneration = 0L
+    private var startupTimeoutEnabled = false
 
     private var currentWindow: Int = 0
     private var playbackPosition: Long = 0
@@ -208,15 +219,31 @@ class CS3IPlayer : IPlayer {
     private var playerSelectedSubtitleTracks = listOf<Pair<String, Boolean>>()
     private var requestedListeningPercentages: List<Int>? = null
 
+    @Volatile
     private var eventHandler: ((PlayerEvent) -> Unit)? = null
+
+    @Volatile
+    private var playerLoadGeneration = 0L
 
     @AnyThread
     fun event(event: PlayerEvent) {
-        // Ensure that all work is done on the main thread.
+        event(event) { true }
+    }
+
+    @AnyThread
+    fun event(event: PlayerEvent, isValid: () -> Boolean) {
+        val dispatch: () -> Unit = {
+            if (isValid()) {
+                eventHandler?.invoke(event)
+            }
+        }
+
         if (Looper.getMainLooper().isCurrentThread) {
-            eventHandler?.invoke(event)
-        } else runOnMainThread {
-            eventHandler?.invoke(event)
+            dispatch()
+        } else {
+            runOnMainThread {
+                dispatch()
+            }
         }
     }
 
@@ -228,12 +255,17 @@ class CS3IPlayer : IPlayer {
     var isPlayerActive: Boolean = false
 
     override fun releaseCallbacks() {
-        eventHandler = null
-        if (isPlayerActive) {
-            isPlayerActive = false
-            activePlayers -= 1
-            releaseCronetEngine()
+        val wasActive = synchronized(playerResourceLock) {
+            eventHandler = null
+            if (isPlayerActive) {
+                isPlayerActive = false
+                activePlayers = (activePlayers - 1).coerceAtLeast(0)
+                true
+            } else {
+                false
+            }
         }
+        if (wasActive) releaseCronetEngine()
     }
 
     @AnyThread
@@ -241,11 +273,13 @@ class CS3IPlayer : IPlayer {
         @MainThread eventHandler: ((PlayerEvent) -> Unit),
         requestedListeningPercentages: List<Int>?,
     ) {
-        this.requestedListeningPercentages = requestedListeningPercentages
-        this.eventHandler = eventHandler
-        if (!isPlayerActive) {
-            isPlayerActive = true
-            activePlayers += 1
+        synchronized(playerResourceLock) {
+            this.requestedListeningPercentages = requestedListeningPercentages
+            this.eventHandler = eventHandler
+            if (!isPlayerActive) {
+                isPlayerActive = true
+                activePlayers += 1
+            }
         }
     }
 
@@ -281,6 +315,7 @@ class CS3IPlayer : IPlayer {
         preview: Boolean,
     ) {
         Log.i(TAG, "loadPlayer")
+        playerLoadGeneration += 1L
         if (sameEpisode) {
             saveData()
         } else {
@@ -380,15 +415,14 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
-        val allowedLanguage = normalizeAllowedAudioLanguage(trackLanguage)
-        preferredAudioTrackLanguage = allowedLanguage
+        preferredAudioTrackLanguage = trackLanguage
         id?.let { trackId ->
             val trackFormatIndex = formatIndex ?: 0
             exoPlayer?.currentTracks?.groups
                 ?.filter { it.type == TRACK_TYPE_AUDIO }
                 ?.find { group ->
                     group.getFormats().any { (format, _) ->
-                        format.id == trackId && format.isAllowedAudioTrack()
+                        format.id == trackId
                     }
                 }
                 ?.let { group ->
@@ -407,16 +441,12 @@ class CS3IPlayer : IPlayer {
                     return
                 }
         }
-
-        // Never fall back to an audio language outside English or Japanese.
-        val parameters = exoPlayer?.trackSelectionParameters?.buildUpon() ?: return
-        exoPlayer?.trackSelectionParameters = if (allowedLanguage != null) {
-            parameters.setPreferredAudioLanguage(allowedLanguage).build()
-        } else {
-            parameters.setPreferredAudioLanguages("ja", "en").build()
-        }
+        // Fallback to language-based selection
+        exoPlayer?.trackSelectionParameters = exoPlayer?.trackSelectionParameters
+            ?.buildUpon()
+            ?.setPreferredAudioLanguage(trackLanguage)
+            ?.build() ?: return
     }
-
     /**
      * Gets all supported formats in a list
      * */
@@ -434,43 +464,6 @@ class CS3IPlayer : IPlayer {
         }
     }
 
-    private fun normalizeAllowedAudioLanguage(language: String?): String? {
-        val normalized = language?.trim()?.lowercase()?.replace('_', '-') ?: return null
-        return when {
-            normalized == "en" || normalized == "eng" || normalized == "english" ||
-                normalized.startsWith("en-") -> "en"
-            normalized == "ja" || normalized == "jpn" || normalized == "japanese" ||
-                normalized.startsWith("ja-") -> "ja"
-            else -> null
-        }
-    }
-
-    private fun Format.isAllowedAudioTrack(): Boolean {
-        val metadata = listOfNotNull(language, label, id)
-            .joinToString(" ")
-            .lowercase()
-
-        fun hasToken(vararg tokens: String): Boolean =
-            tokens.any { token ->
-                Regex("""(?<![a-z])${Regex.escape(token)}(?![a-z])""")
-                    .containsMatchIn(metadata)
-            }
-
-        // Reject tracks explicitly marked with any unsupported language, including mixed labels.
-        if (hasToken("ta", "tam", "tamil", "hi", "hin", "hindi")) return false
-
-        return normalizeAllowedAudioLanguage(language) != null ||
-            hasToken("en", "eng", "english", "ja", "jpn", "japanese", "jap")
-    }
-
-    private fun Format.audioPreferenceRank(): Int {
-        return when {
-            normalizeAllowedAudioLanguage(language) == "ja" ||
-                Regex("""(?<![a-z])(?:ja|jpn|japanese|jap)(?![a-z])""")
-                    .containsMatchIn(listOfNotNull(label, id).joinToString(" ").lowercase()) -> 0
-            else -> 1
-        }
-    }
 
     private fun Format.toAudioTrack(formatIndex: Int?): AudioTrack {
         return AudioTrack(
@@ -511,8 +504,7 @@ class CS3IPlayer : IPlayer {
         var currentAudioTrack: AudioTrack? = null
         val audioTracks = allTrackGroups.filter { it.type == TRACK_TYPE_AUDIO }
             .flatMap { group ->
-                group.getFormats().mapNotNull { (format, formatIndex) ->
-                    if (!format.isAllowedAudioTrack()) return@mapNotNull null
+                group.getFormats().map { (format, formatIndex) ->
                     val audioTrack = format.toAudioTrack(formatIndex)
                     if (group.isTrackSelected(formatIndex)) {
                         currentAudioTrack = audioTrack
@@ -632,7 +624,64 @@ class CS3IPlayer : IPlayer {
         }
     }
 
+    private fun cancelStartupTimeout() {
+        startupTimeoutGeneration += 1L
+        startupTimeoutRunnable?.let {
+            startupTimeoutHandler.removeCallbacks(it)
+        }
+        startupTimeoutRunnable = null
+    }
+
+    private fun startStartupTimeout() {
+        if (!startupTimeoutEnabled) return
+
+        val activePlayer = exoPlayer ?: return
+        if (!activePlayer.playWhenReady) return
+
+        if (activePlayer.isPlaying) {
+            startupTimeoutEnabled = false
+            cancelStartupTimeout()
+            return
+        }
+
+        if (startupTimeoutRunnable != null) return
+
+        cancelStartupTimeout()
+        val generation = startupTimeoutGeneration
+
+        val timeout = Runnable {
+            if (generation != startupTimeoutGeneration) return@Runnable
+            startupTimeoutRunnable = null
+
+            val currentPlayer = exoPlayer ?: return@Runnable
+            if (currentPlayer !== activePlayer ||
+                !startupTimeoutEnabled ||
+                !currentPlayer.playWhenReady ||
+                currentPlayer.isPlaying
+            ) {
+                return@Runnable
+            }
+
+            startupTimeoutEnabled = false
+            Log.w(TAG, "Online playback startup timed out after 30 seconds")
+            event(
+                ErrorEvent(
+                    ErrorLoadingException("Streaming did not start within 30 seconds.")
+                )
+            ) { exoPlayer === activePlayer }
+        }
+
+        startupTimeoutRunnable = timeout
+        if (!startupTimeoutHandler.postDelayed(timeout, 30_000L)) {
+            startupTimeoutRunnable = null
+            Log.w(TAG, "Unable to schedule online playback startup timeout")
+        }
+    }
+
     private fun releasePlayer(saveTime: Boolean = true) {
+        startupTimeoutEnabled = false
+        cancelStartupTimeout()
+
         Log.i(TAG, "releasePlayer")
         eventLooperIndex += 1
         if (saveTime)
@@ -640,6 +689,7 @@ class CS3IPlayer : IPlayer {
 
         currentTextRenderer = null
         currentSubtitleDecoder = null
+        playerSelectedSubtitleTracks = emptyList()
 
         exoPlayer?.apply {
             playWhenReady = false
@@ -692,6 +742,7 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun release() {
+        playerLoadGeneration += 1L
         imageGenerator.release()
         releasePlayer()
     }
@@ -710,6 +761,9 @@ class CS3IPlayer : IPlayer {
             Thread(runnable, "CloudStreamX-Cronet").apply { isDaemon = true }
         }
 
+        /** Serializes shared player/cache/Cronet resource lifecycle operations. */
+        private val playerResourceLock = Any()
+
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
          * 1. Cpu time/Startup time
@@ -718,48 +772,37 @@ class CS3IPlayer : IPlayer {
          * */
         private var cronetEngine: CronetEngine? = null
 
-        /**
-         * How many active sessions we have.
-         *
-         * However in reality it should never go negative or be more than 1,
-         * but this makes more sense architecturally.
-         * */
-        @Volatile
+        /** Number of player callback sessions currently attached. Guarded by playerResourceLock. */
         private var activePlayers = 0
 
-        /** Unique monotonically increasing id to keep track of the last release call */
-        @Volatile
-        private var cronetReleasedId = 0
+        /** Unique monotonically increasing id to invalidate older delayed release requests. */
+        private var cronetReleasedId = 0L
 
         fun releaseCronetEngine() {
-            if (cronetEngine == null) return
-
-            // Delayed release, as we do not want to restart it when opening trailers ect
-            val id = ++cronetReleasedId
-            val posted = Handler(Looper.getMainLooper()).postDelayed({
-                // This might get dropped, but that should be very rare
-                // and should not affect it.
-                releaseCronetEngineInstantly(id)
-            }, 60_000) // 1min timeout before release
-
-            // If not posted, then run instantly
-            if (!posted) {
-                releaseCronetEngineInstantly(id)
+            val id = synchronized(playerResourceLock) {
+                if (cronetEngine == null) return
+                ++cronetReleasedId
             }
+
+            // Keep the engine warm briefly so opening a trailer does not force a restart.
+            val posted = Handler(Looper.getMainLooper()).postDelayed({
+                releaseCronetEngineInstantly(id)
+            }, 60_000)
+
+            if (!posted) releaseCronetEngineInstantly(id)
         }
 
-        private fun releaseCronetEngineInstantly(id: Int) {
-            // We should release if and only if this was the last call, and
-            // there is no active players
-            if (activePlayers == 0 && id == cronetReleasedId) {
+        private fun releaseCronetEngineInstantly(id: Long) {
+            synchronized(playerResourceLock) {
+                if (activePlayers != 0 || id != cronetReleasedId) return@synchronized
+                val engineToShutdown = cronetEngine ?: return@synchronized
+                cronetEngine = null
                 try {
-                    cronetEngine?.shutdown()
+                    // Keep engine creation serialized with shutdown because both use the same disk cache path.
+                    engineToShutdown.shutdown()
+                    Log.d(TAG, "CronetEngine shutdown")
                 } catch (t: Throwable) {
                     logError(t)
-                } finally {
-                    Log.d(TAG, "CronetEngine shutdown")
-                    // Even if it fails to shutdown, the GC should take care of it
-                    cronetEngine = null
                 }
             }
         }
@@ -782,6 +825,7 @@ class CS3IPlayer : IPlayer {
             }
 
         private var simpleCache: SimpleCache? = null
+        private var cacheClearInProgress = false
 
         /// Create a small factory for small things, no cache, no cronet
         private fun createOnlineSource(
@@ -804,36 +848,29 @@ class CS3IPlayer : IPlayer {
         }
 
         fun tryCreateEngine(context: Context, diskCacheSize: Long): CronetEngine? {
-            // Fast case, no need to recreate it
-            cronetEngine?.let {
-                return it
-            }
+            return synchronized(playerResourceLock) {
+                if (cacheClearInProgress) return@synchronized null
+                cronetEngine?.let { return@synchronized it }
 
-            // https://gist.github.com/ShivamKumarJha/3c8398b47053ae05112d2a8f8b5de531
-            return try {
-                val cacheDirectory = File(context.cacheDir, "CronetEngine")
-                // Preserve Cronet's on-disk HTTP cache across engine recreation.
-                if (!cacheDirectory.exists()) {
-                    cacheDirectory.mkdirs()
+                try {
+                    val cacheDirectory = File(context.cacheDir, "CronetEngine")
+                    if (!cacheDirectory.exists()) cacheDirectory.mkdirs()
+                    CronetEngine.Builder(context)
+                        .enableBrotli(true)
+                        .enableHttp2(true)
+                        .enableQuic(true)
+                        .setStoragePath(cacheDirectory.absolutePath)
+                        .setLibraryLoader(null)
+                        .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
+                        .build().also { buildEngine ->
+                            Log.d(TAG, "Created CronetEngine with cache at ${cacheDirectory.absolutePath}")
+                            cronetEngine = buildEngine
+                        }
+                } catch (t: Throwable) {
+                    logError(t)
+                    // Fall back to OkHttp if Cronet cannot be initialized.
+                    null
                 }
-                CronetEngine.Builder(context)
-                    .enableBrotli(true)
-                    .enableHttp2(true)
-                    .enableQuic(true)
-                    .setStoragePath(cacheDirectory.absolutePath)
-                    .setLibraryLoader(null)
-                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
-                    .build().also { buildEngine ->
-                        Log.d(
-                            TAG,
-                            "Created CronetEngine with cache at ${cacheDirectory.absolutePath}"
-                        )
-                        cronetEngine = buildEngine
-                    }
-            } catch (t: Throwable) {
-                logError(t)
-                // Something went wrong, so we use the backup okhttp
-                null
             }
         }
 
@@ -848,10 +885,10 @@ class CS3IPlayer : IPlayer {
 
             val source = if (interceptor == null) {
                 if (engine == null) {
-                    Log.d(TAG, "Using DefaultHttpDataSource for $link")
+                    Log.d(TAG, "Using DefaultHttpDataSource")
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
-                    Log.d(TAG, "Using CronetDataSource for $link")
+                    Log.d(TAG, "Using CronetDataSource")
                     CronetDataSource.Factory(engine, cronetCallbackExecutor)
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
@@ -860,7 +897,7 @@ class CS3IPlayer : IPlayer {
                         .setHandleSetCookieRequests(true)
                 }
             } else {
-                Log.d(TAG, "Using OkHttpDataSource for $link")
+                Log.d(TAG, "Using OkHttpDataSource")
                 val client = app.baseClient.newBuilder()
                     .addInterceptor(interceptor)
                     .build()
@@ -888,18 +925,67 @@ class CS3IPlayer : IPlayer {
         }
 
         private fun getCache(context: Context, cacheSize: Long): SimpleCache? {
+            return synchronized(playerResourceLock) {
+                if (cacheClearInProgress) return@synchronized null
+                simpleCache?.let { return@synchronized it }
+                try {
+                    val cacheDirectory = File(context.cacheDir, "exoplayer-cache")
+                    SimpleCache(
+                        cacheDirectory,
+                        LeastRecentlyUsedCacheEvictor(cacheSize),
+                        StandaloneDatabaseProvider(context)
+                    ).also { simpleCache = it }
+                } catch (e: Exception) {
+                    logError(e)
+                    null
+                }
+            }
+        }
+
+        @OptIn(UnstableApi::class)
+        fun clearPlayerCache(context: Context): CacheClearResult {
+            val cacheDirectory = File(context.cacheDir, "exoplayer-cache")
+
+            val preparationResult = synchronized(playerResourceLock) {
+                when {
+                    activePlayers > 0 -> CacheClearResult.PLAYER_ACTIVE
+                    cacheClearInProgress -> CacheClearResult.ALREADY_RUNNING
+                    else -> {
+                        cacheClearInProgress = true
+                        try {
+                            simpleCache?.release()
+                            simpleCache = null
+                            cronetEngine?.shutdown()
+                            cronetEngine = null
+                            null
+                        } catch (t: Throwable) {
+                            cacheClearInProgress = false
+                            logError(t)
+                            CacheClearResult.FAILED
+                        }
+                    }
+                }
+            }
+
+            if (preparationResult != null) return preparationResult
+
             return try {
-                val databaseProvider = StandaloneDatabaseProvider(context)
-                SimpleCache(
-                    File(
-                        context.cacheDir, "exoplayer"
-                    ).also { deleteFileOnExit(it) }, // Ensures always fresh file
-                    LeastRecentlyUsedCacheEvictor(cacheSize),
-                    databaseProvider
-                )
-            } catch (e: Exception) {
-                logError(e)
-                null
+                SimpleCache.delete(cacheDirectory, StandaloneDatabaseProvider(context))
+                // Cronet keeps a separate HTTP disk cache used by online playback.
+                val cronetCacheDirectory = File(context.cacheDir, "CronetEngine")
+                if (cronetCacheDirectory.exists() &&
+                    !cronetCacheDirectory.deleteRecursively()
+                ) {
+                    throw IllegalStateException("Unable to delete Cronet player cache")
+                }
+                CacheClearResult.CLEARED
+            } catch (t: Throwable) {
+                logError(t)
+                CacheClearResult.FAILED
+            } finally {
+                synchronized(playerResourceLock) {
+                    cacheClearInProgress = false
+                }
             }
         }
 
@@ -924,7 +1010,7 @@ class CS3IPlayer : IPlayer {
                 // This will not force higher quality videos to fail
                 // but will make the m3u8 pick the correct preferred
                 .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight ?: Int.MAX_VALUE)
-                .setPreferredAudioLanguages("ja", "en")
+                .setPreferredAudioLanguage(null)
                 .build()
             return trackSelector
         }
@@ -990,6 +1076,7 @@ class CS3IPlayer : IPlayer {
 
     override fun handleEvent(event: CSPlayerEvent, source: PlayerEventSource) {
         Log.i(TAG, "handleEvent ${event.name}")
+        val generation = playerLoadGeneration
         try {
             exoPlayer?.apply {
                 when (event) {
@@ -1077,8 +1164,8 @@ class CS3IPlayer : IPlayer {
                 }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "handleEvent error", t)
-            event(ErrorEvent(t))
+            Log.e(TAG, "handleEvent error: ${t::class.simpleName}")
+            event(ErrorEvent(t)) { generation == playerLoadGeneration }
         }
     }
 
@@ -1091,7 +1178,7 @@ class CS3IPlayer : IPlayer {
         // very shitty, but should work fine
         // release player is called once for the new link
         val currentIndex = eventLooperIndex + 1
-        while (eventLooperIndex <= currentIndex && eventHandler != null) {
+        while (eventLooperIndex < currentIndex && eventHandler != null) {
             try {
                 val status = Torrent.get(hash)
                 event(
@@ -1307,11 +1394,10 @@ class CS3IPlayer : IPlayer {
         val dataSourceFactory = if (onlineSource == null) {
             null
         } else {
-            if (simpleCache == null)
-                simpleCache = getCache(context, simpleCacheSize)
+            val cache = getCache(context, simpleCacheSize)
 
             val cacheFactory = CacheDataSource.Factory().apply {
-                simpleCache?.let { setCache(it) }
+                cache?.let { setCache(it) }
                 setUpstreamDataSourceFactory(onlineSource)
             }
             cacheFactory
@@ -1434,6 +1520,7 @@ class CS3IPlayer : IPlayer {
         audioSources: List<MediaSource> = emptyList(),
         onlineSource: HttpDataSource.Factory? = null,
     ) {
+        val generation = playerLoadGeneration
         Log.i(TAG, "loadExo")
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
         val maxVideoHeight = settingsManager.getInt(
@@ -1442,6 +1529,8 @@ class CS3IPlayer : IPlayer {
         )
 
         try {
+            cancelStartupTimeout()
+            startupTimeoutEnabled = onlineSource != null
             hasUsedFirstRender = false
 
             // ye this has to be a val for whatever reason
@@ -1494,65 +1583,31 @@ class CS3IPlayer : IPlayer {
                 return
             }
 
-            LiveHelper.registerPlayer(exoPlayer)
+            val activeExoPlayer = exoPlayer ?: return
+            LiveHelper.registerPlayer(activeExoPlayer)
 
-            exoPlayer?.addListener(object : Player.Listener {
+            activeExoPlayer.addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
                     safe {
-                        // Enforce the allow-list on playback, not only in the track picker.
-                        val audioGroups = tracks.groups.filter { it.type == TRACK_TYPE_AUDIO }
-                        val allowedAudioTracks = audioGroups.flatMap { group ->
-                            group.getFormats()
-                                .filter { (format, index) ->
-                                    group.isTrackSupported(index) && format.isAllowedAudioTrack()
-                                }
-                                .map { (format, index) -> Triple(group, index, format) }
-                        }
-                        val hasSelectedAllowedAudio = audioGroups.any { group ->
-                            group.getFormats().any { (format, index) ->
-                                group.isTrackSupported(index) &&
-                                    group.isTrackSelected(index) &&
-                                    format.isAllowedAudioTrack()
-                            }
-                        }
-                        val selector = exoPlayer?.trackSelector as? DefaultTrackSelector
-                        if (selector != null) {
-                            val parameters = selector.parameters
-                            val audioDisabled = parameters.disabledTrackTypes.contains(TRACK_TYPE_AUDIO)
-                            if (allowedAudioTracks.isEmpty()) {
-                                if (!audioDisabled) {
-                                    selector.parameters = parameters.buildUpon()
-                                        .setTrackTypeDisabled(TRACK_TYPE_AUDIO, true)
-                                        .build()
-                                }
-                            } else if (audioDisabled || !hasSelectedAllowedAudio) {
-                                val preferred = allowedAudioTracks.minByOrNull { it.third.audioPreferenceRank() }
-                                if (preferred != null) {
-                                    val builder = parameters.buildUpon()
-                                        .setTrackTypeDisabled(TRACK_TYPE_AUDIO, false)
-                                    if (!hasSelectedAllowedAudio) {
-                                        builder.clearOverridesOfType(TRACK_TYPE_AUDIO)
-                                            .setOverrideForType(
-                                                TrackSelectionOverride(
-                                                    preferred.first.mediaTrackGroup,
-                                                    preferred.second
-                                                )
-                                            )
-                                    }
-                                    selector.parameters = builder.build()
-                                }
-                            }
-                        }
-
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
 
-                        playerSelectedSubtitleTracks =
+                        val updatedSubtitleTracks =
                             textTracks.map { group ->
                                 group.getFormats().mapNotNull { (format, _) ->
                                     (format.id?.stripTrackId()
                                         ?: return@mapNotNull null) to group.isSelected
                                 }
                             }.flatten()
+
+                        val previousSelectedTracks =
+                            playerSelectedSubtitleTracks.filter { it.second }.map { it.first }.toSet()
+                        val updatedSelectedTracks =
+                            updatedSubtitleTracks.filter { it.second }.map { it.first }.toSet()
+
+                        if (previousSelectedTracks != updatedSelectedTracks) {
+                            currentSubtitleDecoder?.clearCachedCues()
+                        }
+                        playerSelectedSubtitleTracks = updatedSubtitleTracks
 
                         val exoPlayerReportedTracks =
                             tracks.groups.filter { it.type == TRACK_TYPE_TEXT }.getFormats()
@@ -1586,6 +1641,13 @@ class CS3IPlayer : IPlayer {
                 // fixme: Use onPlaybackStateChanged(int) and onPlayWhenReadyChanged(boolean, int) instead.
                 @Suppress("OVERRIDE_DEPRECATION")
                 override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) {
+                    if (startupTimeoutEnabled) {
+                        if (playWhenReady) {
+                            startStartupTimeout()
+                        } else {
+                            cancelStartupTimeout()
+                        }
+                    }
                     exoPlayer?.let { exo ->
                         event(
                             StatusEvent(
@@ -1634,13 +1696,17 @@ class CS3IPlayer : IPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (exoPlayer !== activeExoPlayer) return
                     // If the Network fails then ignore the exception if the duration is set.
                     // This is to switch mirrors automatically if the stream has not been fetched, but
                     // allow playing the buffer without internet as then the duration is fetched.
                     when {
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                                 && exoPlayer?.duration != TIME_UNSET -> {
-                            exoPlayer?.prepare()
+                            // Network interruption: allow the mirror manager to try another source.
+                            startupTimeoutEnabled = false
+                            cancelStartupTimeout()
+                            event(ErrorEvent(error)) { exoPlayer === activeExoPlayer }
                         }
 
                         error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> {
@@ -1667,7 +1733,9 @@ class CS3IPlayer : IPlayer {
 
 
                         else -> {
-                            event(ErrorEvent(error))
+                            startupTimeoutEnabled = false
+                            cancelStartupTimeout()
+                            event(ErrorEvent(error)) { exoPlayer === activeExoPlayer }
                         }
                     }
 
@@ -1681,6 +1749,8 @@ class CS3IPlayer : IPlayer {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     super.onIsPlayingChanged(isPlaying)
                     if (isPlaying) {
+                        startupTimeoutEnabled = false
+                        cancelStartupTimeout()
                         event(RequestAudioFocusEvent())
                         onRenderFirst()
                     }
@@ -1727,13 +1797,21 @@ class CS3IPlayer : IPlayer {
 
                 override fun onRenderedFirstFrame() {
                     super.onRenderedFirstFrame()
+                    startupTimeoutEnabled = false
+                    cancelStartupTimeout()
                     onRenderFirst()
                     updatedTime(source = PlayerEventSource.Player)
                 }
             }.also { playerListener = it })
+
+            exoPlayer?.let { exo ->
+                if (startupTimeoutEnabled && exo.playWhenReady) {
+                    startStartupTimeout()
+                }
+            }
         } catch (t: Throwable) {
-            Log.e(TAG, "loadExo error", t)
-            event(ErrorEvent(t))
+            Log.e(TAG, "loadExo error: ${t::class.simpleName}")
+            event(ErrorEvent(t)) { generation == playerLoadGeneration }
         }
     }
 
@@ -1786,6 +1864,7 @@ class CS3IPlayer : IPlayer {
     }
 
     private fun loadOfflinePlayer(context: Context, data: ExtractorUri) {
+        val generation = playerLoadGeneration
         Log.i(TAG, "loadOfflinePlayer")
         try {
             currentDownloadedFile = data
@@ -1802,8 +1881,8 @@ class CS3IPlayer : IPlayer {
             subtitleHelper.setActiveSubtitles(activeSubtitles.toSet())
             loadExo(context, listOf(MediaItemSlice(mediaItem, Long.MIN_VALUE)), subSources)
         } catch (t: Throwable) {
-            Log.e(TAG, "loadOfflinePlayer error", t)
-            event(ErrorEvent(t))
+            Log.e(TAG, "loadOfflinePlayer error: ${t::class.simpleName}")
+            event(ErrorEvent(t)) { generation == playerLoadGeneration }
         }
     }
 
@@ -1857,7 +1936,7 @@ class CS3IPlayer : IPlayer {
                 val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
                 DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
+                Log.e(TAG, "Failed to create audio source: ${e::class.simpleName}")
                 null
             }
         }
@@ -1869,17 +1948,18 @@ class CS3IPlayer : IPlayer {
 
     @MainThread
     private fun loadTorrent(context: Context, link: ExtractorLink) {
+        val generation = playerLoadGeneration
         ioSafe {
             // we check exoPlayer a lot here, and that is because we don't want to load exo after
             // the user has left the player, in the case that the user click back when this is
             // happening
             try {
-                if (exoPlayer == null) return@ioSafe
+                if (generation != playerLoadGeneration || exoPlayer == null) return@ioSafe
                 val (newLink, status) = Torrent.transformLink(link)
                 val hash = status.hash
-                if (exoPlayer == null) return@ioSafe
+                if (generation != playerLoadGeneration || exoPlayer == null) return@ioSafe
                 runOnMainThread {
-                    if (exoPlayer == null) return@runOnMainThread
+                    if (generation != playerLoadGeneration || exoPlayer == null) return@runOnMainThread
                     releasePlayer()
                     if (hash != null) {
                         torrentEventLooper(hash)
@@ -1887,7 +1967,7 @@ class CS3IPlayer : IPlayer {
                     loadOnlinePlayer(context, newLink)
                 }
             } catch (t: Throwable) {
-                event(ErrorEvent(t))
+                event(ErrorEvent(t)) { generation == playerLoadGeneration }
             }
         }
     }
@@ -1895,7 +1975,8 @@ class CS3IPlayer : IPlayer {
     @SuppressLint("UnsafeOptInUsageError")
     @MainThread
     private fun loadOnlinePlayer(context: Context, link: ExtractorLink, retry: Boolean = false) {
-        Log.i(TAG, "loadOnlinePlayer $link")
+        val generation = playerLoadGeneration
+        Log.i(TAG, "loadOnlinePlayer: source=${link.source}, type=${link.type}, quality=${link.quality}")
         try {
             val mime = when (link.type) {
                 ExtractorLinkType.M3U8 -> MimeTypes.APPLICATION_M3U8
@@ -1922,13 +2003,13 @@ class CS3IPlayer : IPlayer {
 
                     if (!currentPrefMedia.contains(TvType.Torrent.ordinal)) {
                         val errorMessage = context.getString(R.string.torrent_preferred_media)
-                        event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                        event(ErrorEvent(ErrorLoadingException(errorMessage), allowFallback = false)) { generation == playerLoadGeneration }
                         return
                     }
 
                     if (Torrent.hasAcceptedTorrentForThisSession == false) {
                         val errorMessage = context.getString(R.string.torrent_not_accepted)
-                        event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                        event(ErrorEvent(ErrorLoadingException(errorMessage), allowFallback = false)) { generation == playerLoadGeneration }
                         return
                     }
                     // load the initial UI, we require an exoPlayer to be alive
@@ -1964,7 +2045,7 @@ class CS3IPlayer : IPlayer {
                                     Torrent.hasAcceptedTorrentForThisSession = false
                                     val errorMessage =
                                         context.getString(R.string.torrent_not_accepted)
-                                    event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                                    event(ErrorEvent(ErrorLoadingException(errorMessage), allowFallback = false)) { generation == playerLoadGeneration }
                                 }
                             }
                         }
@@ -1974,7 +2055,7 @@ class CS3IPlayer : IPlayer {
                         // Ensure that the user will not accidentally start a torrent session.
                         .setCancelable(false).setOnCancelListener {
                             val errorMessage = context.getString(R.string.torrent_not_accepted)
-                            event(ErrorEvent(ErrorLoadingException(errorMessage)))
+                            event(ErrorEvent(ErrorLoadingException(errorMessage), allowFallback = false)) { generation == playerLoadGeneration }
                         }
                         .setPositiveButton(R.string.ok, dialogClickListener)
                         .setNegativeButton(R.string.go_back, dialogClickListener)
@@ -2039,7 +2120,11 @@ class CS3IPlayer : IPlayer {
             val onlineSourceFactory =
                 createVideoSource(
                     link = link,
-                    engine = tryCreateEngine(context, simpleCacheSize),
+                    engine = if (interceptor == null) {
+                        tryCreateEngine(context, simpleCacheSize)
+                    } else {
+                        null
+                    },
                     interceptor = interceptor
                 )
 
@@ -2067,13 +2152,14 @@ class CS3IPlayer : IPlayer {
                 onlineSource = onlineSourceFactory
             )
         } catch (t: Throwable) {
-            Log.e(TAG, "loadOnlinePlayer error", t)
-            event(ErrorEvent(t))
+            Log.e(TAG, "loadOnlinePlayer error: ${t::class.simpleName}")
+            event(ErrorEvent(t)) { generation == playerLoadGeneration }
         }
     }
 
     override fun reloadPlayer(context: Context) {
         Log.i(TAG, "reloadPlayer")
+        playerLoadGeneration += 1L
 
         releasePlayer(false)
         currentLink?.let {

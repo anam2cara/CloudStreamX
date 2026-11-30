@@ -747,4 +747,8 @@
     <string name="player_is_live">Live</string>
     <string name="video_singular">Video</string>
     <string name="skip_type_preview">Pratinjau</string>
+    <string name="player_subtitle_season_format">Musim %1$d</string>
+    <string name="player_subtitle_episode_format">Episode %1$d</string>
+    <string name="player_subtitle_season_picker_title">Pilih musim subtitle</string>
+    <string name="player_subtitle_episode_picker_title">Pilih episode subtitle</string>
 </resources>

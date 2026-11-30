@@ -9,7 +9,6 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.AnimatedVectorDrawable
-import android.media.metrics.PlaybackErrorEvent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -34,6 +33,7 @@ import androidx.core.widget.doOnTextChanged
 import androidx.fragment.app.FragmentActivity
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -67,7 +67,11 @@ import com.lagradost.cloudstream3.utils.UIHelper.popCurrentPage
 import com.lagradost.cloudstream3.utils.UIHelper.showSystemUI
 import com.lagradost.cloudstream3.utils.UserPreferenceDelegate
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
+import java.net.ConnectException
+import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 /**
  * Shared player view - manages ExoPlayer setup, view binding, lifecycle, and event
@@ -127,6 +131,9 @@ class PlayerView @JvmOverloads constructor(
         fun nextMirror() {}
         fun onDownload(event: DownloadEvent) {}
         fun playerError(exception: Throwable) {}
+        fun playerError(exception: Throwable, allowFallback: Boolean) {
+            playerError(exception)
+        }
         /** Called after [PlayerView] finishes its own player-attached setup (MediaSession, ExoPlayer view). */
         fun playerUpdated(player: Any?) {}
         /** Called on a short single-tap on empty player area (no swipe, no double-tap). */
@@ -169,6 +176,7 @@ class PlayerView @JvmOverloads constructor(
     var currentPlayerStatus: CSPlayerLoading = CSPlayerLoading.IsBuffering
     var mMediaSession: MediaSession? = null
     private var pipReceiver: BroadcastReceiver? = null
+    private var pipReceiverActivity: Activity? = null
 
     /** Auto-hide */
     private var autoHideToken = 0
@@ -399,8 +407,15 @@ class PlayerView @JvmOverloads constructor(
                 val cs3 = player as? CS3IPlayer ?: return
                 cs3.cacheSize =
                     settingsManager.getInt(context.getString(R.string.video_buffer_size_key), 0) * 1024L * 1024L
-                cs3.simpleCacheSize =
-                    settingsManager.getInt(context.getString(R.string.video_buffer_disk_key), 0) * 1024L * 1024L
+                val configuredDiskCacheMb =
+                    settingsManager.getInt(context.getString(R.string.video_buffer_disk_key), 0)
+                        .coerceIn(0, 500)
+                cs3.simpleCacheSize = if (configuredDiskCacheMb == 0) {
+                    val availableBytes = android.os.StatFs(ctx.cacheDir.absolutePath).availableBytes
+                    (availableBytes / 50L).coerceAtMost(500L * 1024L * 1024L)
+                } else {
+                    configuredDiskCacheMb.toLong() * 1024L * 1024L
+                }
                 cs3.videoBufferMs =
                     settingsManager.getInt(context.getString(R.string.video_buffer_length_key), 0) * 1000L
             } catch (e: Exception) {
@@ -463,13 +478,14 @@ class PlayerView @JvmOverloads constructor(
 
     /** Releases all player resources. */
     fun release() {
+        unregisterPipReceiver()
+
         player.release()
         player.releaseCallbacks()
         player = CS3IPlayer()
 
         // keyEventListener is deregistered in onPause so that the incoming player's
         // onResume can register its own listener without racing against release().
-
         PlayerPipHelper.updatePIPModeActions(
             context as? Activity,
             CSPlayerLoading.IsPaused,
@@ -484,9 +500,27 @@ class PlayerView @JvmOverloads constructor(
         SubtitlesFragment.applyStyleEvent -= subStyleListener
 
         gestureHelper.release()
-        autoHideHandler.removeCallbacksAndMessages(null)
+        cancelAutoHide()
 
         keepScreenOn(false)
+    }
+
+    private fun unregisterPipReceiver() {
+        val receiver = pipReceiver
+        val owner = pipReceiverActivity
+
+        pipReceiver = null
+        pipReceiverActivity = null
+
+        if (receiver != null && owner != null) {
+            try {
+                owner.unregisterReceiver(receiver)
+            } catch (_: IllegalArgumentException) {
+                // Receiver might already have been unregistered.
+            } catch (e: Exception) {
+                logError(e)
+            }
+        }
     }
 
     fun onPictureInPictureModeChanged(
@@ -496,35 +530,49 @@ class PlayerView @JvmOverloads constructor(
         try {
             isInPIPMode = isInPictureInPictureMode
             if (isInPictureInPictureMode) {
-                // Hide the full-screen UI (controls, etc.) while in picture-in-picture mode.
                 piphide?.isVisible = false
-                pipReceiver = object : BroadcastReceiver() {
-                    override fun onReceive(context: Context, intent: Intent) {
-                        if (ACTION_MEDIA_CONTROL != intent.action) return
-                        player.handleEvent(
-                            CSPlayerEvent.entries[intent.getIntExtra(EXTRA_CONTROL_TYPE, 0)],
-                            source = PlayerEventSource.UI
-                        )
+
+                val receiverActivity = activity ?: (context as? Activity)
+
+                if (pipReceiver != null && pipReceiverActivity !== receiverActivity) {
+                    unregisterPipReceiver()
+                }
+
+                if (pipReceiver == null && receiverActivity != null) {
+                    val receiver = object : BroadcastReceiver() {
+                        override fun onReceive(context: Context, intent: Intent) {
+                            if (ACTION_MEDIA_CONTROL != intent.action) return
+                            player.handleEvent(
+                                CSPlayerEvent.entries[intent.getIntExtra(EXTRA_CONTROL_TYPE, 0)],
+                                source = PlayerEventSource.UI
+                            )
+                        }
                     }
+
+                    val filter = IntentFilter().apply {
+                        addAction(ACTION_MEDIA_CONTROL)
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        receiverActivity.registerReceiver(
+                            receiver, filter, Context.RECEIVER_EXPORTED
+                        )
+                    } else {
+                        @SuppressLint("UnspecifiedRegisterReceiverFlag")
+                        receiverActivity.registerReceiver(receiver, filter)
+                    }
+
+                    pipReceiver = receiver
+                    pipReceiverActivity = receiverActivity
                 }
-                val filter = IntentFilter().apply { addAction(ACTION_MEDIA_CONTROL) }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    activity?.registerReceiver(pipReceiver, filter, Context.RECEIVER_EXPORTED)
-                } else {
-                    @SuppressLint("UnspecifiedRegisterReceiverFlag")
-                    activity?.registerReceiver(pipReceiver, filter)
-                }
+
                 val isPlaying = player.getIsPlaying()
                 val status = if (isPlaying) CSPlayerLoading.IsPlaying else CSPlayerLoading.IsPaused
                 updateIsPlaying(status, status)
             } else {
-                // Restore the full-screen UI.
                 piphide?.isVisible = true
+                unregisterPipReceiver()
                 callbacks?.exitedPipMode()
-                pipReceiver?.let {
-                    // Prevents java.lang.IllegalArgumentException: Receiver not registered
-                    safe { activity?.unregisterReceiver(it) }
-                }
                 activity?.hideSystemUI()
                 hideKeyboard(this)
             }
@@ -622,29 +670,61 @@ class PlayerView @JvmOverloads constructor(
 
     @MainThread
     fun playerError(exception: Throwable) {
+        playerError(exception, allowFallback = true)
+    }
+
+    private fun PlaybackException.hasNetworkFailureCause(): Boolean {
+        var cause: Throwable? = this
+        while (cause != null) {
+            when (cause) {
+                is SocketTimeoutException,
+                is UnknownHostException,
+                is ConnectException,
+                is SocketException,
+                is SSLException,
+                is HttpDataSource.HttpDataSourceException -> return true
+            }
+            cause = cause.cause
+        }
+        return false
+    }
+
+    @MainThread
+    fun playerError(exception: Throwable, allowFallback: Boolean) {
         fun showErrorToast(message: String) {
-            if (callbacks?.hasNextMirror() == true) {
+            if (allowFallback && callbacks?.hasNextMirror() == true) {
                 showToast(message, Toast.LENGTH_SHORT)
                 callbacks?.nextMirror()
             } else {
-                showToast(
-                    context.getString(R.string.no_links_found_toast) + "\n" + message,
-                    Toast.LENGTH_LONG
-                )
+                val errorMessage = if (allowFallback) {
+                    context.getString(R.string.no_links_found_toast) + "\n" + message
+                } else {
+                    message
+                }
+                showToast(errorMessage, Toast.LENGTH_LONG)
                 (context as? FragmentActivity)?.popCurrentPage()
             }
+        }
+
+        fun showNonRetryableErrorToast(message: String) {
+            showToast(message, Toast.LENGTH_LONG)
         }
 
         when (exception) {
             is PlaybackException -> {
                 val msg = exception.message ?: ""
                 val errorName = exception.errorCodeName
+                if (exception.hasNetworkFailureCause()) {
+                    showErrorToast("${context.getString(R.string.remote_error)}\n$errorName (${exception.errorCode})\n$msg")
+                    return
+                }
                 when (val code = exception.errorCode) {
                     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
                     PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
                     PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
                     PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
-                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ->
                         showErrorToast("${context.getString(R.string.source_error)}\n$errorName ($code)\n$msg")
 
                     PlaybackException.ERROR_CODE_REMOTE_ERROR,
@@ -655,24 +735,26 @@ class PlayerView @JvmOverloads constructor(
                     PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE ->
                         showErrorToast("${context.getString(R.string.remote_error)}\n$errorName ($code)\n$msg")
 
-                    PlaybackErrorEvent.ERROR_AUDIO_TRACK_INIT_FAILED,
-                    PlaybackErrorEvent.ERROR_AUDIO_TRACK_OTHER,
                     PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
                     PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ->
-                        showErrorToast("${context.getString(R.string.render_error)}\n$errorName ($code)\n$msg")
+                        showNonRetryableErrorToast("${context.getString(R.string.render_error)}\n$errorName ($code)\n$msg")
 
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
-                        showErrorToast("${context.getString(R.string.unsupported_error)}\n$errorName ($code)\n$msg")
+                        showNonRetryableErrorToast("${context.getString(R.string.unsupported_error)}\n$errorName ($code)\n$msg")
 
                     PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
                     PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
                         showErrorToast("${context.getString(R.string.encoding_error)}\n$errorName ($code)\n$msg")
 
                     else ->
-                        showErrorToast("${context.getString(R.string.unexpected_error)}\n$errorName ($code)\n$msg")
+                        showNonRetryableErrorToast("${context.getString(R.string.unexpected_error)}\n$errorName ($code)\n$msg")
                 }
             }
 
@@ -756,7 +838,8 @@ class PlayerView @JvmOverloads constructor(
             is TimestampInvokedEvent -> callbacks?.onTimestamp(event.timestamp)
             is TracksChangedEvent -> callbacks?.onTracksInfoChanged()
             is EmbeddedSubtitlesFetchedEvent -> callbacks?.embeddedSubtitlesFetched(event.tracks)
-            is ErrorEvent -> callbacks?.playerError(event.error) ?: playerError(event.error)
+            is ErrorEvent -> callbacks?.playerError(event.error, event.allowFallback)
+                ?: playerError(event.error, event.allowFallback)
             is RequestAudioFocusEvent -> requestAudioFocus()
             is EpisodeSeekEvent -> when (event.offset) {
                 -1 -> callbacks?.prevEpisode()

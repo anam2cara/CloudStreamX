@@ -72,6 +72,8 @@ import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.mvvm.observeNullable
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities
+import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities.SubtitleSearch
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.subtitleProviders
 import com.lagradost.cloudstream3.ui.download.DownloadButtonSetup
@@ -106,12 +108,16 @@ import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.Coroutines.runOnMainThread
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getViewPos
+import com.lagradost.cloudstream3.utils.DataStore.getKey as getDataStoreKey
+import com.lagradost.cloudstream3.utils.DataStore.setKey as setDataStoreKey
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showDialog
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageName
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToLanguageName
+import com.lagradost.cloudstream3.utils.SubtitleHelper.fromCodeToLangTagIETF
+import com.lagradost.cloudstream3.utils.SubtitleHelper.fromLanguageToTagIETF
 import com.lagradost.cloudstream3.utils.SubtitleHelper.languages
 import com.lagradost.cloudstream3.utils.UIHelper.clipboardHelper
 import com.lagradost.cloudstream3.utils.UIHelper.colorFromAttribute
@@ -139,6 +145,98 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(UnstableApi::class)
 class GeneratorPlayer : FullScreenPlayer() {
+    private val internetSubtitleLanguageTags = setOf("en", "id")
+
+    private fun normalizeInternetSubtitleLanguage(language: String?): String? {
+        if (language.isNullOrBlank()) return null
+
+        val value = language.trim().lowercase()
+        val primaryTag = value.substringBefore("-").substringBefore("_")
+
+        return when {
+            primaryTag in setOf("en", "eng") || value.startsWith("english") -> "en"
+            primaryTag in setOf("id", "ind") ||
+                value.startsWith("indones") ||
+                value.startsWith("bahasa indonesia") -> "id"
+            else -> fromCodeToLangTagIETF(primaryTag)
+                ?: fromCodeToLangTagIETF(value)
+        }
+    }
+
+    private fun subtitleLanguageKey(subtitle: SubtitleData?): String? {
+        if (subtitle == null) return null
+
+        val rawLanguage = subtitle.getIETF_tag()
+            ?: subtitle.languageCode
+            ?: subtitle.originalName
+
+        return normalizeInternetSubtitleLanguage(rawLanguage)
+            ?.substringBefore("-")
+            ?.takeIf { it in internetSubtitleLanguageTags }
+    }
+
+    /**
+     * Select exactly one usable resource from the manually selected
+     * provider result. Unknown extensions are allowed when the URL
+     * has no explicit file extension.
+     */
+    private fun selectBestSubtitleResource(
+        resources: List<com.lagradost.cloudstream3.subtitles.SubtitleResource.SingleSubtitleResource>,
+        preferredName: String? = null,
+    ): com.lagradost.cloudstream3.subtitles.SubtitleResource.SingleSubtitleResource? {
+        val supportedExtensions = setOf("srt", "vtt", "ass", "ssa", "ttml", "xml")
+
+        return resources.asSequence()
+            .filter { resource ->
+                val url = resource.url.trim()
+                val networkUrl = url.startsWith("https://", true) ||
+                    url.startsWith("http://", true) ||
+                    url.startsWith("//")
+
+                val cleanUrl = url.substringBefore("?").substringBefore("#")
+                val path = cleanUrl.substringAfter("://", cleanUrl).substringAfter("/", "")
+                val extension = if (path.contains(".")) {
+                    path.substringAfterLast(".").lowercase()
+                } else {
+                    ""
+                }
+
+                resource.origin == SubtitleOrigin.URL &&
+                    networkUrl &&
+                    (extension.isBlank() || extension in supportedExtensions)
+            }
+            .maxByOrNull { resource ->
+                val url = resource.url.trim()
+                val cleanUrl = url.substringBefore("?").substringBefore("#")
+                val path = cleanUrl.substringAfter("://", cleanUrl).substringAfter("/", "")
+                val extension = if (path.contains(".")) {
+                    path.substringAfterLast(".").lowercase()
+                } else {
+                    ""
+                }
+
+                var score = 0
+
+                if (!preferredName.isNullOrBlank() &&
+                    resource.name.equals(preferredName, ignoreCase = true)
+                ) {
+                    score += 1000
+                }
+
+                score += when (extension) {
+                    "srt" -> 40
+                    "vtt" -> 38
+                    "ass", "ssa" -> 35
+                    "ttml", "xml" -> 30
+                    else -> 10
+                }
+
+                if (url.startsWith("https://", true)) score += 5
+                if (!resource.name.isNullOrBlank()) score += 1
+
+                score
+            }
+    }
     companion object {
         const val NOTIFICATION_ID = 2326
         const val CHANNEL_ID = 7340
@@ -180,6 +278,22 @@ class GeneratorPlayer : FullScreenPlayer() {
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 
+    private fun subtitleContentIdentity(episode: ResultEpisode): String {
+        val response = viewModel.state.generatorState?.response
+
+        return response?.getImdbId()?.takeIf { it.isNotBlank() }?.let { "imdb:$it" }
+            ?: response?.getTMDbId()?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" }
+            ?: response?.getMalId()?.takeIf { it.isNotBlank() }?.let { "mal:$it" }
+            ?: response?.getAniListId()?.takeIf { it.isNotBlank() }?.let { "anilist:$it" }
+            ?: "${episode.apiName}:${if (episode.tvType.isMovieType()) episode.id else episode.parentId}"
+    }
+
+    protected override fun getSubtitleDelayStorageKey(): String? {
+        if (!::viewModel.isInitialized) return null
+        val episode = currentMeta as? ResultEpisode ?: return null
+        return "player_subtitle_delay/${subtitleContentIdentity(episode)}/${episode.id}"
+    }
+
     private var isPlayerActive: AtomicBoolean = AtomicBoolean(false)
     private var isNextEpisode: Boolean = false // this is used to reset the watch time
 
@@ -192,6 +306,176 @@ class GeneratorPlayer : FullScreenPlayer() {
                     episode.copy(position = data.position, duration = data.duration)
                 } ?: episode
             }
+
+    private data class StoredSubtitlePreference(
+        val origin: SubtitleOrigin?,
+        val originalName: String?,
+        val nameSuffix: String?,
+        val languageCode: String?,
+        val disabled: Boolean,
+    )
+
+    private fun subtitlePreferenceStorageKey(): String? {
+        val episode = currentMeta as? ResultEpisode ?: return null
+        return "player_subtitle_preference/${subtitleContentIdentity(episode)}"
+    }
+
+    private fun storedSubtitlePreference(): StoredSubtitlePreference? {
+        val ctx = context ?: return null
+        val key = subtitlePreferenceStorageKey() ?: return null
+        return ctx.getDataStoreKey<StoredSubtitlePreference>(key)
+    }
+
+    private fun subtitleSlotStorageKey(languageCode: String): String? {
+        if (languageCode !in internetSubtitleLanguageTags) return null
+        val baseKey = subtitlePreferenceStorageKey() ?: return null
+        return "$baseKey/slots/$languageCode"
+    }
+
+    private fun storedSubtitleSlots(): Map<String, StoredSubtitlePreference> {
+        val ctx = context ?: return emptyMap()
+
+        return listOf("en", "id").mapNotNull { language ->
+            val key = subtitleSlotStorageKey(language) ?: return@mapNotNull null
+            val preference =
+                ctx.getDataStoreKey<StoredSubtitlePreference>(key) ?: return@mapNotNull null
+
+            if (preference.disabled || preference.origin != SubtitleOrigin.URL) {
+                return@mapNotNull null
+            }
+
+            language to preference
+        }.toMap()
+    }
+
+    private fun persistSubtitleSlot(selected: SubtitleData) {
+        if (selected.origin != SubtitleOrigin.URL) return
+
+        val language = subtitleLanguageKey(selected) ?: return
+        val ctx = context ?: return
+        val key = subtitleSlotStorageKey(language) ?: return
+
+        ctx.setDataStoreKey(
+            key,
+            StoredSubtitlePreference(
+                origin = selected.origin,
+                originalName = selected.originalName,
+                nameSuffix = selected.nameSuffix,
+                languageCode = language,
+                disabled = false,
+            )
+        )
+    }
+
+    private fun persistSubtitleSlotRemoval(selected: SubtitleData) {
+        if (selected.origin != SubtitleOrigin.URL) return
+
+        val language = subtitleLanguageKey(selected) ?: return
+        val ctx = context ?: return
+        val key = subtitleSlotStorageKey(language) ?: return
+
+        ctx.setDataStoreKey(
+            key,
+            StoredSubtitlePreference(
+                origin = SubtitleOrigin.URL,
+                originalName = null,
+                nameSuffix = null,
+                languageCode = language,
+                disabled = true,
+            )
+        )
+    }
+
+    private fun persistSubtitlePreference(
+        selected: SubtitleData?,
+        disabled: Boolean = selected == null,
+    ) {
+        val ctx = context ?: return
+        val key = subtitlePreferenceStorageKey() ?: return
+
+        ctx.setDataStoreKey(
+            key,
+            StoredSubtitlePreference(
+                origin = selected?.origin,
+                originalName = selected?.originalName,
+                nameSuffix = selected?.nameSuffix,
+                languageCode = selected?.getIETF_tag() ?: selected?.languageCode,
+                disabled = disabled,
+            )
+        )
+    }
+
+    private fun findStoredSubtitlePreference(
+        subtitles: Set<SubtitleData>,
+    ): SubtitleData? {
+        val preference = storedSubtitlePreference() ?: return null
+        if (preference.disabled) return null
+
+        val candidates = sortSubs(subtitles)
+        val language = preference.languageCode
+        val preferredName = preference.originalName
+        val preferredOrigin = preference.origin
+
+        fun matchesLanguage(subtitle: SubtitleData): Boolean {
+            if (language.isNullOrBlank()) return true
+            val normalizedLanguage =
+                normalizeInternetSubtitleLanguage(language) ?: return false
+            return normalizeInternetSubtitleLanguage(
+                subtitle.getIETF_tag() ?: subtitle.languageCode
+            ) == normalizedLanguage
+        }
+
+        val exactMatch = candidates.firstOrNull { subtitle ->
+            (preferredOrigin == null || subtitle.origin == preferredOrigin) &&
+                !preferredName.isNullOrBlank() &&
+                subtitle.originalName.equals(preferredName, ignoreCase = true) &&
+                matchesLanguage(subtitle) &&
+                (preference.nameSuffix.isNullOrBlank() ||
+                    subtitle.nameSuffix.equals(preference.nameSuffix, ignoreCase = true))
+        }
+
+        if (exactMatch != null) return exactMatch
+
+        val sameNameMatch = candidates.firstOrNull { subtitle ->
+            (preferredOrigin == null || subtitle.origin == preferredOrigin) &&
+                !preferredName.isNullOrBlank() &&
+                subtitle.originalName.equals(preferredName, ignoreCase = true) &&
+                matchesLanguage(subtitle)
+        }
+
+        if (sameNameMatch != null) return sameNameMatch
+
+        val sameOriginLanguage = candidates.firstOrNull { subtitle ->
+            preferredOrigin != null &&
+                subtitle.origin == preferredOrigin &&
+                matchesLanguage(subtitle)
+        }
+
+        return sameOriginLanguage ?: candidates.firstOrNull(::matchesLanguage)
+    }
+
+    private fun removeInternetSubtitle(subtitle: SubtitleData) {
+        if (subtitle.origin != SubtitleOrigin.URL) return
+
+        val wasSelected =
+            currentSelectedSubtitles?.getId() == subtitle.getId() ||
+                player.getCurrentPreferredSubtitle()?.getId() == subtitle.getId()
+
+        if (wasSelected) {
+            setSubtitles(null, false)
+            persistSubtitlePreference(null, disabled = true)
+        }
+
+        persistSubtitleSlotRemoval(subtitle)
+        viewModel.removeSubtitle(subtitle)
+        player.setActiveSubtitles(viewModel.state.subtitles)
+
+        if (wasSelected) {
+            player.saveData()
+        }
+
+        showToast("Internet subtitle removed", Toast.LENGTH_SHORT)
+    }
 
     private fun setSubtitles(subtitle: SubtitleData?, userInitiated: Boolean): Boolean {
         // If subtitle is changed and user initiated -> Save the language
@@ -209,11 +493,165 @@ class GeneratorPlayer : FullScreenPlayer() {
             }
         }
 
+        if (userInitiated) {
+            persistSubtitlePreference(subtitle)
+        }
+
         currentSelectedSubtitles = subtitle
         //Log.i(TAG, "setSubtitles = $subtitle")
         return player.setPreferredSubtitles(subtitle)
     }
 
+    private var autoInternetSubtitleJob: Job? = null
+
+    /**
+     * loadLinks() mereset state saat pindah episode sehingga subtitle internet hilang.
+     * Muat ulang otomatis hanya jika pengguna pernah memilih subtitle internet untuk konten ini.
+     * Pemilihan dan reload player dilakukan observer currentSubtitles -> autoSelectSubtitles().
+     */
+    private fun reloadInternetSubtitleForEpisode() {
+        if (!subsProvidersIsActive) return
+
+        val slots = storedSubtitleSlots().toMutableMap()
+
+        // Migrate the previous single-subtitle preference when no
+        // slot was saved yet, without losing the old selection.
+        val legacyPreference = storedSubtitlePreference()
+        if (legacyPreference != null &&
+            !legacyPreference.disabled &&
+            legacyPreference.origin == SubtitleOrigin.URL
+        ) {
+            val legacyLanguage = normalizeInternetSubtitleLanguage(
+                legacyPreference.languageCode
+            )?.substringBefore("-")
+                ?.takeIf { it in internetSubtitleLanguageTags }
+
+            if (legacyLanguage != null && legacyLanguage !in slots) {
+                slots[legacyLanguage] = legacyPreference
+            }
+        }
+
+        if (slots.isEmpty()) return
+
+        val metadata = getMetaData()
+        val response = viewModel.state.generatorState?.response
+        val queryName = metadata.name ?: response?.name ?: return
+        val instance = viewModel.state.instance
+        val providers = subsProviders.toList()
+        if (providers.isEmpty()) return
+
+        // Skip only a slot that is already restored with the expected
+        // subtitle identity. The other language is still restored.
+        val currentSubtitles = viewModel.state.subtitles
+        val pendingSlots = slots.filter { (language, preference) ->
+            currentSubtitles.none { subtitle ->
+                subtitle.origin == SubtitleOrigin.URL &&
+                    subtitleLanguageKey(subtitle) == language &&
+                    subtitle.originalName.equals(
+                        preference.originalName,
+                        ignoreCase = true
+                    ) &&
+                    (preference.nameSuffix.isNullOrBlank() ||
+                        subtitle.nameSuffix.equals(
+                            preference.nameSuffix,
+                            ignoreCase = true
+                        ))
+            }
+        }
+
+        if (pendingSlots.isEmpty()) return
+
+        autoInternetSubtitleJob?.cancel()
+        autoInternetSubtitleJob = viewModel.viewModelScope.launch {
+            val restoredSubtitles = linkedSetOf<SubtitleData>()
+
+            for ((language, preference) in pendingSlots) {
+                if (!isActive) return@launch
+
+                var restoredSubtitle: SubtitleData? = null
+
+                for (provider in providers) {
+                    if (!isActive) return@launch
+
+                    val query = SubtitleSearch(
+                        query = queryName,
+                        imdbId = response?.getImdbId(),
+                        tmdbId = response?.getTMDbId()?.toInt(),
+                        malId = response?.getMalId()?.toInt(),
+                        aniListId = response?.getAniListId()?.toInt(),
+                        epNumber = metadata.episode,
+                        seasonNumber = metadata.season,
+                        lang = language,
+                        year = viewModel.currentSubtitleYear.value
+                    )
+
+                    val entries = when (
+                        val result = Resource.fromResult(provider.search(query))
+                    ) {
+                        is Resource.Success -> result.value
+                        else -> continue
+                    }
+
+                    val matchingEntries = entries
+                        .filter {
+                            normalizeInternetSubtitleLanguage(it.lang) == language
+                        }
+                        .sortedBy {
+                            if (!preference.originalName.isNullOrBlank() &&
+                                getName(it, true).equals(
+                                    preference.originalName,
+                                    ignoreCase = true
+                                )
+                            ) 0 else 1
+                        }
+
+                    for (entry in matchingEntries) {
+                        if (!isActive) return@launch
+
+                        val resources = when (
+                            val result = Resource.fromResult(provider.resource(entry))
+                        ) {
+                            is Resource.Success -> result.value.getSubtitles()
+                            else -> continue
+                        }
+
+                        val resource = selectBestSubtitleResource(
+                            resources,
+                            preference.originalName
+                        ) ?: continue
+
+                        restoredSubtitle = SubtitleData(
+                            originalName = resource.name ?: getName(entry, true),
+                            nameSuffix = preference.nameSuffix ?: "",
+                            url = resource.url.trim(),
+                            origin = resource.origin,
+                            mimeType = resource.url.toSubtitleMimeType(),
+                            headers = entry.headers,
+                            languageCode = language,
+                        )
+                        break
+                    }
+
+                    if (restoredSubtitle != null) break
+                }
+
+                restoredSubtitle?.let(restoredSubtitles::add)
+            }
+
+            if (!isActive || restoredSubtitles.isEmpty()) return@launch
+
+            val toRestore = restoredSubtitles.toSet()
+            runOnMainThread {
+                if (viewModel.state.instance == instance) {
+                    viewModel.replaceInternetSubtitles(toRestore)
+                    toRestore.forEach(::persistSubtitleSlot)
+                    player.setActiveSubtitles(viewModel.state.subtitles)
+                    // Restore the saved selection immediately after registering sources.
+                    autoSelectSubtitles()
+                }
+            }
+        }
+    }
     override fun embeddedSubtitlesFetched(subtitles: List<SubtitleData>) {
         viewModel.addSubtitles(subtitles.toSet())
     }
@@ -234,6 +672,11 @@ class GeneratorPlayer : FullScreenPlayer() {
         super.playerStatusChanged()
         if (player.getIsPlaying()) {
             viewModel.forceClearCache = false
+            val episode = currentMeta as? ResultEpisode
+            val selectedLink = currentSelectedLink?.first
+            if (episode != null && selectedLink != null) {
+                DataStoreHelper.setLastUsedServer(episode, selectedLink)
+            }
         }
     }
 
@@ -248,6 +691,29 @@ class GeneratorPlayer : FullScreenPlayer() {
             return 0L
         }
         return durPos.position
+    }
+
+    private val attemptedMirrorKeys = mutableSetOf<String>()
+    private var currentMirrorErrorHandled = false
+
+    private fun mirrorAttemptKey(link: VideoLink): String {
+        val extractor = link.first
+        val headers = extractor?.headers
+            ?.toSortedMap()
+            ?.entries
+            ?.joinToString("|") { "${it.key}=${it.value}" }
+            .orEmpty()
+
+        return listOf(
+            extractor?.source.orEmpty(),
+            extractor?.name?.trim().orEmpty(),
+            extractor?.type?.name.orEmpty(),
+            extractor?.quality?.toString().orEmpty(),
+            extractor?.url.orEmpty(),
+            extractor?.referer.orEmpty(),
+            headers,
+            link.second?.uri?.toString().orEmpty()
+        ).joinToString("\u0000")
     }
 
     private var currentVerifyLink: Job? = null
@@ -493,8 +959,12 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
-    private fun loadLink(link: VideoLink?, sameEpisode: Boolean) {
+    private fun loadLink(link: VideoLink?, sameEpisode: Boolean, resetMirrorAttempts: Boolean = !sameEpisode) {
         if (link == null) return
+        if (resetMirrorAttempts) {
+            attemptedMirrorKeys.clear()
+        }
+        attemptedMirrorKeys.add(mirrorAttemptKey(link))
         isPlayerActive.set(true)
         // manage UI
         binding?.playerLoadingOverlay?.isVisible = false
@@ -512,6 +982,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         // uiReset() // Removed due to UX
         
         currentSelectedLink = link
+        currentMirrorErrorHandled = false
         //  setEpisodes(viewModel.getAllMeta() ?: emptyList())
         setPlayerDimen(null)
         setTitle()
@@ -523,6 +994,27 @@ class GeneratorPlayer : FullScreenPlayer() {
         context?.let { ctx ->
             val (url, uri) = link
             val subtitles = viewModel.state.subtitles
+            val storedPreference = storedSubtitlePreference()
+
+            val currentEpisodeSubtitle = if (sameEpisode) {
+                currentSelectedSubtitles?.let { selected ->
+                    subtitles.firstOrNull { it.getId() == selected.getId() }
+                }
+            } else {
+                null
+            }
+
+            val selectedSubtitle = currentEpisodeSubtitle
+                ?: if (storedPreference?.disabled == true) {
+                    null
+                } else {
+                    findStoredSubtitlePreference(subtitles)
+                        ?: getAutoSelectSubtitle(
+                            subtitles,
+                            settings = true,
+                            downloads = true
+                        )
+                }
             player.loadPlayer(
                 ctx,
                 sameEpisode,
@@ -532,18 +1024,20 @@ class GeneratorPlayer : FullScreenPlayer() {
                     if (isNextEpisode) 0L else getPos()
                 },
                 subtitles,
-                (if (sameEpisode) currentSelectedSubtitles else null) ?: getAutoSelectSubtitle(
-                    subtitles, settings = true, downloads = true
-                ),
+                selectedSubtitle,
                 preview = true
             )
         }
 
         if (!sameEpisode) {
             player.addTimeStamps(emptyList()) // clear stamps
-            // Resets subtitle delay, as we watch some other content
-            player.setSubtitleOffset(0)
+            // Restore the delay saved for this specific video.
+            restoreSubtitleDelayForCurrentContent()
         }
+
+        // Restore missing subtitle slots even when the same episode
+        // is reopened. Existing matching slots are skipped.
+        reloadInternetSubtitleForEpisode()
     }
 
     data class TempMetaData(
@@ -659,7 +1153,9 @@ class GeneratorPlayer : FullScreenPlayer() {
             currentSubtitle = currentSubtitles.getOrNull(position) ?: return@setOnItemClickListener
         }
 
-        var currentLanguageTagIETF: String = getAutoSelectLanguageTagIETF()
+        var currentLanguageTagIETF: String =
+            normalizeInternetSubtitleLanguage(getAutoSelectLanguageTagIETF())
+                ?.takeIf { it in internetSubtitleLanguageTags } ?: "en"
 
 
         fun setSubtitlesList(list: List<AbstractSubtitleEntities.SubtitleEntity>) {
@@ -669,6 +1165,177 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         val currentTempMeta = getMetaData()
+
+        val subtitleSeasonNames = when (loadResponse) {
+            is AnimeLoadResponse -> loadResponse.seasonNames.orEmpty()
+            is TvSeriesLoadResponse -> loadResponse.seasonNames.orEmpty()
+            else -> emptyList()
+        }
+
+        fun toSubtitleDisplaySeason(rawSeason: Int?): Int? {
+            if (rawSeason == null) return null
+            return subtitleSeasonNames
+                .firstOrNull { it.season == rawSeason }
+                ?.displaySeason ?: rawSeason
+        }
+
+        fun toSubtitleSourceSeason(displaySeason: Int?): Int? {
+            if (displaySeason == null) return null
+            return subtitleSeasonNames
+                .firstOrNull { (it.displaySeason ?: it.season) == displaySeason }
+                ?.season ?: displaySeason
+        }
+
+        val episodeOptionsFromResponse: List<Pair<Int?, Int>> =
+            when (loadResponse) {
+                is AnimeLoadResponse -> loadResponse.episodes.values.flatMap { dubEpisodes ->
+                    dubEpisodes.mapIndexed { index, episode ->
+                        toSubtitleDisplaySeason(episode.season) to
+                            (episode.episode ?: index + 1)
+                    }
+                }
+
+                is TvSeriesLoadResponse -> loadResponse.episodes
+                    .sortedBy {
+                        (it.season?.times(10_000) ?: 0) + (it.episode ?: 0)
+                    }
+                    .mapIndexed { index, episode ->
+                        toSubtitleDisplaySeason(episode.season) to
+                            (episode.episode ?: index + 1)
+                    }
+
+                else -> emptyList()
+            }
+
+        val subtitleEpisodeOptions = episodeOptionsFromResponse
+            .distinct()
+            .toMutableList()
+
+        // Keep the currently playing episode available even if
+        // it is absent from the response episode list.
+        val activeEpisode = currentTempMeta.episode
+        if (activeEpisode != null) {
+            val activePair = toSubtitleDisplaySeason(currentTempMeta.season) to activeEpisode
+            if (activePair !in subtitleEpisodeOptions) {
+                subtitleEpisodeOptions.add(activePair)
+            }
+        }
+
+        val subtitleSeasonOptions = subtitleEpisodeOptions
+            .mapNotNull { it.first }
+            .distinct()
+            .sorted()
+
+        var selectedSubtitleSeason = toSubtitleDisplaySeason(currentTempMeta.season)
+            ?.takeIf { it in subtitleSeasonOptions }
+            ?: subtitleSeasonOptions.firstOrNull()
+
+        fun getSubtitleEpisodesForSelectedSeason(): List<Int> {
+            return subtitleEpisodeOptions
+                .filter {
+                    selectedSubtitleSeason == null ||
+                        it.first == selectedSubtitleSeason
+                }
+                .map { it.second }
+                .distinct()
+                .sorted()
+        }
+
+        var selectedSubtitleEpisode = activeEpisode
+            ?.takeIf { it in getSubtitleEpisodesForSelectedSeason() }
+            ?: getSubtitleEpisodesForSelectedSeason().firstOrNull()
+
+        fun getSubtitleSeasonLabel(season: Int): String {
+            val base = context.getString(
+                R.string.player_subtitle_season_format,
+                season
+            )
+            val seasonName = subtitleSeasonNames
+                .firstOrNull { (it.displaySeason ?: it.season) == season }
+                ?.name
+                ?.takeIf { it.isNotBlank() }
+
+            return if (seasonName == null) base else "$base · $seasonName"
+        }
+
+        fun updateSubtitleSelectorButtons() {
+            binding.subtitleEpisodeControls.visibility =
+                if (subtitleSeasonOptions.isEmpty() &&
+                    subtitleEpisodeOptions.isEmpty()
+                ) View.GONE else View.VISIBLE
+
+            binding.subtitleSeasonBtt.visibility =
+                if (subtitleSeasonOptions.isEmpty()) View.GONE else View.VISIBLE
+
+            binding.subtitleEpisodeBtt.visibility =
+                if (subtitleEpisodeOptions.isEmpty()) View.GONE else View.VISIBLE
+
+            binding.subtitleSeasonBtt.text =
+                selectedSubtitleSeason?.let { getSubtitleSeasonLabel(it) }
+                    ?: context.getString(R.string.player_subtitle_season_picker_title)
+
+            binding.subtitleEpisodeBtt.text =
+                selectedSubtitleEpisode?.let {
+                    context.getString(R.string.player_subtitle_episode_format, it)
+                } ?: context.getString(R.string.player_subtitle_episode_picker_title)
+        }
+
+        fun rerunSubtitleSearch() {
+            val query = binding.subtitlesSearch.query?.toString().orEmpty()
+            if (query.isNotBlank()) {
+                binding.subtitlesSearch.setQuery(query, true)
+            }
+        }
+
+        updateSubtitleSelectorButtons()
+
+        binding.subtitleSeasonBtt.setOnClickListener {
+            val options = subtitleSeasonOptions
+            if (options.isEmpty()) return@setOnClickListener
+
+            activity?.showDialog(
+                options.map { getSubtitleSeasonLabel(it) },
+                options.indexOf(selectedSubtitleSeason).coerceAtLeast(0),
+                context.getString(R.string.player_subtitle_season_picker_title),
+                true,
+                {},
+            ) { index ->
+                options.getOrNull(index)?.let { newSeason ->
+                    selectedSubtitleSeason = newSeason
+                    val availableEpisodes = getSubtitleEpisodesForSelectedSeason()
+
+                    if (selectedSubtitleEpisode == null ||
+                        availableEpisodes.none { it == selectedSubtitleEpisode }
+                    ) {
+                        selectedSubtitleEpisode = availableEpisodes.firstOrNull()
+                    }
+
+                    updateSubtitleSelectorButtons()
+                    rerunSubtitleSearch()
+                }
+            }
+        }
+
+        binding.subtitleEpisodeBtt.setOnClickListener {
+            val options = getSubtitleEpisodesForSelectedSeason()
+            if (options.isEmpty()) return@setOnClickListener
+
+            activity?.showDialog(
+                options.map {
+                    context.getString(R.string.player_subtitle_episode_format, it)
+                },
+                options.indexOf(selectedSubtitleEpisode).coerceAtLeast(0),
+                context.getString(R.string.player_subtitle_episode_picker_title),
+                true,
+                {},
+            ) { index ->
+                options.getOrNull(index)?.let { newEpisode ->
+                    selectedSubtitleEpisode = newEpisode
+                    updateSubtitleSelectorButtons()
+                    rerunSubtitleSearch()
+                }
+            }
+        }
 
         // bruh idk why it is not correct
         val color =
@@ -722,8 +1389,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                             tmdbId = loadResponse?.getTMDbId()?.toInt(),
                             malId = loadResponse?.getMalId()?.toInt(),
                             aniListId = loadResponse?.getAniListId()?.toInt(),
-                            epNumber = currentTempMeta.episode,
-                            seasonNumber = currentTempMeta.season,
+                            epNumber = selectedSubtitleEpisode,
+                            seasonNumber = toSubtitleSourceSeason(selectedSubtitleSeason),
                             lang = currentLanguageTagIETF.ifBlank { null },
                             year = viewModel.currentSubtitleYear.value
                         )
@@ -752,7 +1419,11 @@ class GeneratorPlayer : FullScreenPlayer() {
                     val arrays = results.size
                     for (index in 0 until max) {
                         for (i in 0 until arrays) {
-                            items.add(results[i].getOrNull(index) ?: continue)
+                            val candidate = results[i].getOrNull(index) ?: continue
+                            val candidateLanguage =
+                                normalizeInternetSubtitleLanguage(candidate.lang) ?: continue
+                            if (candidateLanguage !in internetSubtitleLanguageTags) continue
+                            items.add(candidate)
                         }
                     }
 
@@ -774,6 +1445,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         binding.searchFilter.setOnClickListener { view ->
             val languagesTagName =
                 languages
+                    .filter { it.IETF_tag in internetSubtitleLanguageTags }
                     .map { Pair(it.IETF_tag, it.nameNextToFlagEmoji()) }
                     .sortedBy {
                         it.second.substringAfter("\u00a0").lowercase()
@@ -812,27 +1484,36 @@ class GeneratorPlayer : FullScreenPlayer() {
                 binding.applyBtt.hideProgress()
                 when (apiResource) {
                     is Resource.Success -> {
-                        val subtitles = apiResource.value.getSubtitles().map { resource ->
-                            SubtitleData(
-                                originalName = resource.name ?: getName(
-                                    currentSubtitle,
-                                    true
-                                ),
-                                nameSuffix = "",
-                                url = resource.url,
-                                origin = resource.origin,
-                                mimeType = resource.url.toSubtitleMimeType(),
-                                headers = currentSubtitle.headers,
-                                languageCode = currentSubtitle.lang
+                        val selectedResource = selectBestSubtitleResource(
+                            apiResource.value.getSubtitles()
+                        )
+
+                        if (selectedResource == null) {
+                            showToast(
+                                "Provider tidak memberikan resource subtitle dengan URL atau format yang valid.",
+                                Toast.LENGTH_LONG
                             )
-                        }
-                        if (subtitles.isEmpty()) {
-                            showToast(R.string.no_subtitles)
                             return@ioSafe
                         }
+
+                        val subtitleData = SubtitleData(
+                            originalName = selectedResource.name ?: getName(
+                                currentSubtitle,
+                                true
+                            ),
+                            nameSuffix = "",
+                            url = selectedResource.url.trim(),
+                            origin = selectedResource.origin,
+                            mimeType = selectedResource.url.toSubtitleMimeType(),
+                            headers = currentSubtitle.headers,
+                            languageCode =
+                                normalizeInternetSubtitleLanguage(currentSubtitle.lang)
+                                    ?: currentSubtitle.lang
+                        )
+
                         dialog.dismissSafe()
                         runOnMainThread {
-                            addAndSelectSubtitles(*subtitles.toTypedArray())
+                            addAndSelectSubtitles(subtitleData)
                         }
                     }
 
@@ -883,18 +1564,42 @@ class GeneratorPlayer : FullScreenPlayer() {
     ) {
         if (subtitleData.isEmpty()) return
         val ctx = context ?: return
+        // Exactly one file is selected for each supported language.
+        // Replacing English leaves Indonesian untouched, and vice versa.
         val selectedSubtitle = subtitleData.first()
-        viewModel.addSubtitles(subtitleData.toSet())
 
-        // this is used instead of observe(viewModel._currentSubs), because observe is too slow
+        if (selectedSubtitle.origin == SubtitleOrigin.URL &&
+            subtitleLanguageKey(selectedSubtitle) != null
+        ) {
+            viewModel.replaceInternetSubtitles(setOf(selectedSubtitle))
+        } else {
+            viewModel.addSubtitles(
+                setOf(selectedSubtitle),
+                bypassLanguageFilter = true
+            )
+        }
+
+        val selectedId = selectedSubtitle.getId()
+        val registeredSubtitle = viewModel.state.subtitles
+            .firstOrNull { it.getId() == selectedId }
+
+        if (registeredSubtitle == null) {
+            Log.w(TAG, "Selected subtitle was not registered: ${selectedSubtitle.name}")
+            showToast("Subtitle gagal didaftarkan ke player.", Toast.LENGTH_SHORT)
+            return
+        }
+
+        persistSubtitleSlot(registeredSubtitle)
         player.setActiveSubtitles(viewModel.state.subtitles)
-
-        // Save current time as to not reset player to 00:00
         player.saveData()
-        player.reloadPlayer(ctx)
+        persistSubtitlePreference(registeredSubtitle)
 
-        setSubtitles(selectedSubtitle, false)
-
+        // Rebuild only when the newly selected source is not registered
+        // in the active Media3 source yet.
+        val requiresReload = setSubtitles(registeredSubtitle, false)
+        if (requiresReload || !player.isActive()) {
+            player.reloadPlayer(ctx)
+        }
         selectSourceDialog?.dismissSafe()
         selectSourceDialog = null
 
@@ -1190,8 +1895,37 @@ class GeneratorPlayer : FullScreenPlayer() {
                 subtitleList.setSelection(subtitleGroupIndex)
                 subtitleList.setItemChecked(subtitleGroupIndex, true)
 
+                var deleteArmedSubtitleId: String? = null
                 val subsOptionsArrayAdapter =
-                    ArrayAdapter<Spanned>(ctx, R.layout.sort_bottom_single_choice)
+                    object : ArrayAdapter<Spanned>(ctx, R.layout.sort_bottom_single_choice) {
+                        override fun getView(
+                            position: Int,
+                            convertView: View?,
+                            parent: ViewGroup,
+                        ): View {
+                            val row = super.getView(position, convertView, parent) as TextView
+                            val subtitle = subtitlesGroupedList
+                                .getOrNull(subtitleGroupIndex - 1)
+                                ?.value
+                                ?.getOrNull(position)
+
+                            val showDelete = subtitle != null &&
+                                subtitle.origin == SubtitleOrigin.URL &&
+                                subtitle.getId() == deleteArmedSubtitleId
+
+                            val deleteIcon = if (showDelete) {
+                                ContextCompat.getDrawable(ctx, R.drawable.ic_baseline_delete_outline_24)
+                            } else {
+                                null
+                            }
+
+                            row.compoundDrawablePadding = 8
+                            row.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                                null, null, deleteIcon, null
+                            )
+                            return row
+                        }
+                    }
 
                 subtitleOptionList.adapter = subsOptionsArrayAdapter
                 subtitleOptionList.choiceMode = AbsListView.CHOICE_MODE_SINGLE
@@ -1213,9 +1947,14 @@ class GeneratorPlayer : FullScreenPlayer() {
                             }
                             ?: emptyList()
 
-                    // Show nothing if there is nothing to select
-                    val shouldHide = subtitleOptions.size < 2
-                    subtitleOptionList.isGone = shouldHide // Make it easier to click
+                    val hasInternetSubtitle = subtitlesGroupedList
+                        .getOrNull(subtitleGroupIndex - 1)
+                        ?.value
+                        ?.any { it.origin == SubtitleOrigin.URL } == true
+
+                    // Keep one online subtitle visible so it can be deleted.
+                    val shouldHide = subtitleOptions.size < 2 && !hasInternetSubtitle
+                    subtitleOptionList.isGone = shouldHide
                     if (shouldHide) return
 
                     subsOptionsArrayAdapter.addAll(subtitleOptions)
@@ -1252,13 +1991,40 @@ class GeneratorPlayer : FullScreenPlayer() {
                     }
                 }
 
+                subtitleOptionList.setOnItemLongClickListener { _, _, which, _ ->
+                    val subtitle = subtitlesGroupedList
+                        .getOrNull(subtitleGroupIndex - 1)
+                        ?.value
+                        ?.getOrNull(which)
+                        ?: return@setOnItemLongClickListener false
+
+                    if (subtitle.origin != SubtitleOrigin.URL) {
+                        return@setOnItemLongClickListener false
+                    }
+
+                    deleteArmedSubtitleId = subtitle.getId()
+                    subsOptionsArrayAdapter.notifyDataSetChanged()
+                    true
+                }
+
                 subtitleOptionList.setOnItemClickListener { _, _, which, _ ->
-                    if (which >= (subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.value?.size
-                            ?: -1)
+                    val options = subtitlesGroupedList
+                        .getOrNull(subtitleGroupIndex - 1)?.value
+                    val selectedOption = options?.getOrNull(which)
+
+                    if (selectedOption != null &&
+                        selectedOption.getId() == deleteArmedSubtitleId
                     ) {
+                        deleteArmedSubtitleId = null
+                        removeInternetSubtitle(selectedOption)
+                        sourceDialog.dismissSafe(activity)
+                        selectSourceDialog = null
+                    } else if (which >= (options?.size ?: -1)) {
                         val child = subtitleOptionList.adapter.getView(which, null, subtitleList)
                         child?.performClick()
                     } else {
+                        deleteArmedSubtitleId = null
+                        subsOptionsArrayAdapter.notifyDataSetChanged()
                         subtitleOptionIndex = which
                         subtitleOptionList.setItemChecked(which, true)
                     }
@@ -1364,7 +2130,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                     }
                     if (init) {
                         sortedUrls.getOrNull(sourceIndex)?.let {
-                            loadLink(it, true)
+                            loadLink(it, true, resetMirrorAttempts = true)
                         }
                     }
                     sourceDialog.dismissSafe(activity)
@@ -1532,24 +2298,36 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun playerError(exception: Throwable) {
-        val currentUrl =
-            currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
-        val headers = currentSelectedLink?.first?.headers?.toString() ?: "none"
-        val referer = currentSelectedLink?.first?.referer ?: "none"
+        handlePlayerError(exception, allowFallback = true)
+    }
+
+    override fun playerError(exception: Throwable, allowFallback: Boolean) {
+        handlePlayerError(exception, allowFallback)
+    }
+
+    private fun handlePlayerError(exception: Throwable, allowFallback: Boolean) {
+        if (currentMirrorErrorHandled) {
+            Log.w(TAG, "Ignoring duplicate playback error for current mirror")
+            return
+        }
+        currentMirrorErrorHandled = true
+
+        val selectedExtractor = currentSelectedLink?.first
         Log.e(
             TAG,
-            "playerError: $currentSelectedLink, " +
-                    "type=${exception::class.qualifiedName}, " +
-                    "message=${exception.message}, url=$currentUrl, headers=$headers, " +
-                    "referer=$referer, position=${player.getPosition() ?: "unknown"}, " +
+            "playerError: source=${selectedExtractor?.source ?: "unknown"}, " +
+                    "type=${selectedExtractor?.type ?: "unknown"}, " +
+                    "quality=${selectedExtractor?.quality ?: "unknown"}, " +
+                    "error=${exception::class.qualifiedName}, " +
+                    "position=${player.getPosition() ?: "unknown"}, " +
                     "duration=${player.getDuration() ?: "unknown"}, " +
-                    "isPlaying=${player.getIsPlaying()}", exception
+                    "isPlaying=${player.getIsPlaying()}"
         )
 
-        if (!hasNextMirror()) {
+        if (allowFallback && !hasNextMirror()) {
             viewModel.forceClearCache = true
         }
-        super.playerError(exception)
+        super.playerError(exception, allowFallback)
     }
 
     private fun noLinksFound() {
@@ -1574,7 +2352,23 @@ class GeneratorPlayer : FullScreenPlayer() {
         if (!isPlayerActive.compareAndSet(false, true)) {
             return
         }
-        loadLink(links.first(), false)
+        val savedServer = (currentMeta as? ResultEpisode)?.let {
+            DataStoreHelper.getLastUsedServer(it)
+        }
+
+        val preferredLink = savedServer?.let { saved ->
+            links.firstOrNull { candidate ->
+                candidate.first?.let {
+                    DataStoreHelper.matchesLastUsedServer(saved, it, true)
+                } == true
+            } ?: links.firstOrNull { candidate ->
+                candidate.first?.let {
+                    DataStoreHelper.matchesLastUsedServer(saved, it, false)
+                } == true
+            }
+        }
+
+        loadLink(preferredLink ?: links.first(), false)
         showPlayerMetadata()
     }
 
@@ -1643,7 +2437,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     override fun hasNextMirror(): Boolean {
         val links = viewModel.state.sortLinks(currentQualityProfile)
-        return links.isNotEmpty() && links.indexOf(currentSelectedLink) + 1 < links.size
+        return links.any { mirrorAttemptKey(it) !in attemptedMirrorKeys }
     }
 
     override fun nextMirror() {
@@ -1653,13 +2447,23 @@ class GeneratorPlayer : FullScreenPlayer() {
             return
         }
 
-        val newIndex = links.indexOf(currentSelectedLink) + 1
-        if (newIndex >= links.size) {
+        val currentKey = currentSelectedLink?.let { mirrorAttemptKey(it) }
+        val currentIndex = currentKey?.let { key ->
+            links.indexOfFirst { mirrorAttemptKey(it) == key }
+        } ?: -1
+        val startIndex = if (currentIndex >= 0) currentIndex else links.lastIndex
+
+        val nextLink = (1..links.size)
+            .asSequence()
+            .map { offset -> links[(startIndex + offset) % links.size] }
+            .firstOrNull { mirrorAttemptKey(it) !in attemptedMirrorKeys }
+
+        if (nextLink == null) {
             noLinksFound()
             return
         }
 
-        loadLink(links[newIndex], true)
+        loadLink(nextLink, true, resetMirrorAttempts = false)
     }
 
     override fun onDestroy() {
@@ -1761,32 +2565,59 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private fun autoSelectFromSettings(): Boolean {
-        // auto select subtitle based on settings
         val langCode = preferredAutoSelectSubtitles
-        val current = player.getCurrentPreferredSubtitle()
+        val availableSubtitles = viewModel.state.subtitles
+        val current = player.getCurrentPreferredSubtitle()?.takeIf { selected ->
+            availableSubtitles.any { it.getId() == selected.getId() }
+        }
+
         Log.i(TAG, "autoSelectFromSettings = $current")
-        context?.let { ctx ->
-            // Only use the player preferred subtitle if it matches the available language
-            if (current != null && (langCode == null || current.matchesLanguageCode(langCode))) {
-                if (setSubtitles(current, false)) {
+        val ctx = context ?: return false
+
+        val contentPreference = storedSubtitlePreference()
+        if (contentPreference?.disabled == true) {
+            if (current != null && setSubtitles(null, false)) {
+                player.saveData()
+                player.reloadPlayer(ctx)
+                player.handleEvent(CSPlayerEvent.Play)
+            }
+            return true
+        }
+
+        val preferredContentSubtitle = findStoredSubtitlePreference(availableSubtitles)
+        if (preferredContentSubtitle != null) {
+            if (current?.getId() != preferredContentSubtitle.getId() &&
+                setSubtitles(preferredContentSubtitle, false)
+            ) {
+                player.saveData()
+                player.reloadPlayer(ctx)
+                player.handleEvent(CSPlayerEvent.Play)
+            }
+            return true
+        }
+
+        if (current != null && (langCode == null || current.matchesLanguageCode(langCode))) {
+            if (setSubtitles(current, false)) {
+                player.saveData()
+                player.reloadPlayer(ctx)
+                player.handleEvent(CSPlayerEvent.Play)
+                return true
+            }
+        } else if (!langCode.isNullOrEmpty()) {
+            getAutoSelectSubtitle(
+                availableSubtitles,
+                settings = true,
+                downloads = false
+            )?.let { subtitle ->
+                if (setSubtitles(subtitle, false)) {
                     player.saveData()
                     player.reloadPlayer(ctx)
                     player.handleEvent(CSPlayerEvent.Play)
                     return true
                 }
-            } else if (!langCode.isNullOrEmpty()) {
-                getAutoSelectSubtitle(
-                    viewModel.state.subtitles, settings = true, downloads = false
-                )?.let { sub ->
-                    if (setSubtitles(sub, false)) {
-                        player.saveData()
-                        player.reloadPlayer(ctx)
-                        player.handleEvent(CSPlayerEvent.Play)
-                        return true
-                    }
-                }
             }
         }
+
         return false
     }
 
@@ -2097,7 +2928,10 @@ class GeneratorPlayer : FullScreenPlayer() {
                             isNextEpisode = false
                             releasePlayer()
                             playerEpisodeOverlay.isGone = true
-                            episodeClick.position?.let { viewModel.loadThisEpisode(it) }
+                            episodeClick.position?.let { episodeIndex ->
+                                viewModel.loadThisEpisode(episodeIndex)
+
+                            }
                         }
                     },
                     { downloadClickEvent ->

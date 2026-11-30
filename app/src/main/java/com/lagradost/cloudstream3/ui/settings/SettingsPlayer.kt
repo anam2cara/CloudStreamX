@@ -3,12 +3,14 @@ package com.lagradost.cloudstream3.ui.settings
 import android.os.Bundle
 import android.text.format.Formatter.formatShortFileSize
 import android.view.View
+import android.widget.Toast
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.actions.VideoClickActionHolder
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.ui.BasePreferenceFragmentCompat
+import com.lagradost.cloudstream3.ui.player.CS3IPlayer
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityProfileDialog
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
@@ -23,11 +25,13 @@ import com.lagradost.cloudstream3.ui.settings.SettingsFragment.Companion.setUpTo
 import com.lagradost.cloudstream3.ui.subtitles.ChromecastSubtitlesFragment
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
+import com.lagradost.cloudstream3.utils.Coroutines.main
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showDialog
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showMultiDialog
 import com.lagradost.cloudstream3.utils.UIHelper.hideKeyboard
+import java.io.File
 
 class SettingsPlayer : BasePreferenceFragmentCompat() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -279,6 +283,13 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
                 settingsManager.edit {
                     putInt(getString(R.string.video_buffer_disk_key), prefValues[it])
                 }
+                context?.let { cacheContext ->
+                    Toast.makeText(
+                        cacheContext,
+                        "Perubahan batas cache diterapkan setelah aplikasi dimulai ulang.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             return@setOnPreferenceClickListener true
         }
@@ -304,11 +315,15 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
         }
 
         getPref(R.string.video_buffer_clear_key)?.let { pref ->
-            val cacheDir = context?.cacheDir ?: return@let
+            val cacheContext = context ?: return@let
+            val cacheDir = File(cacheContext.cacheDir, "exoplayer-cache")
+            val cronetCacheDir = File(cacheContext.cacheDir, "CronetEngine")
 
             fun updateSummary() {
                 try {
-                    pref.summary = formatShortFileSize(pref.context, getFolderSize(cacheDir))
+                    val totalCacheBytes =
+                        getFolderSize(cacheDir) + getFolderSize(cronetCacheDir)
+                    pref.summary = formatShortFileSize(pref.context, totalCacheBytes)
                 } catch (e: Exception) {
                     logError(e)
                 }
@@ -317,11 +332,29 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
             updateSummary()
 
             pref.setOnPreferenceClickListener {
-                try {
-                    cacheDir.deleteRecursively()
-                    updateSummary()
-                } catch (e: Exception) {
-                    logError(e)
+                val cacheContext = pref.context
+                ioSafe {
+                    val result = CS3IPlayer.clearPlayerCache(cacheContext)
+                    result.main { clearResult ->
+                        when (clearResult) {
+                            CS3IPlayer.CacheClearResult.CLEARED -> updateSummary()
+                            CS3IPlayer.CacheClearResult.PLAYER_ACTIVE -> Toast.makeText(
+                                cacheContext,
+                                "Tutup pemutar sebelum menghapus cache.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            CS3IPlayer.CacheClearResult.ALREADY_RUNNING -> Toast.makeText(
+                                cacheContext,
+                                "Penghapusan cache sedang berlangsung.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            CS3IPlayer.CacheClearResult.FAILED -> Toast.makeText(
+                                cacheContext,
+                                "Gagal menghapus cache. Tutup aplikasi lalu coba lagi.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
                 return@setOnPreferenceClickListener true
             }
